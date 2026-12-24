@@ -1,43 +1,24 @@
 # Bootloader reconnaissance
 
-## Important distinction
+## Verified device and host
 
-The user reports that the Nokia 7.2 bootloader is unlocked. This is not yet independently verified. The first task is to collect read-only Fastboot evidence.
+The handset is identified by Android properties as:
 
-## Host tools
+- Product/model: Nokia 7.2
+- Device codename: `DDV_sprout`
+- Product build: `Daredevil_00WW`
+- SoC platform: Qualcomm `sdm660`
+- Android build: Android 11, `RKQ1.210607.001/00WW_3_690`
+- Host OS used for reconnaissance: macOS (Darwin 22.6.0, x86_64)
+- Host tools: ADB 37.0.3 and Fastboot 37.0.3
 
-On Ubuntu/Debian:
+Do not commit device serial numbers, IMEI, unlock tokens, or other unique identifiers.
 
-```bash
-sudo apt update
-sudo apt install -y android-tools-adb android-tools-fastboot
-```
+## Verified read-only Fastboot results
 
-Check versions:
-
-```bash
-adb version
-fastboot --version
-```
-
-## Android-side checks
-
-Enable Developer Options and USB debugging, connect the phone, authorize the host, then:
+Commands executed:
 
 ```bash
-adb devices -l
-adb shell getprop ro.product.device
-adb shell getprop ro.boot.flash.locked
-adb shell getprop ro.boot.verifiedbootstate
-adb shell getprop ro.boot.vbmeta.device_state
-```
-
-Property availability varies by build. Do not treat a missing property as a result.
-
-## Fastboot checks (read-only)
-
-```bash
-adb reboot bootloader
 fastboot devices
 fastboot getvar product
 fastboot getvar unlocked
@@ -45,28 +26,59 @@ fastboot getvar secure
 fastboot getvar current-slot
 ```
 
-Capture output in a local file if helpful, then sanitize before committing:
+Observed results:
+
+| Variable | Result |
+|---|---|
+| product | `Nokia7.2` |
+| unlocked | `yes` |
+| secure | `yes` |
+| current-slot | `b` |
+
+The bootloader reports itself as unlocked. The `secure: yes` value is a separate Fastboot variable and does not contradict `unlocked: yes`; do not infer the complete verified-boot policy from this variable alone.
+
+Android-side properties also reported:
+
+| Property | Result |
+|---|---|
+| `ro.boot.verifiedbootstate` | `orange` |
+| `ro.boot.flash.locked` | `0` |
+| `ro.hardware` | `qcom` |
+| `ro.board.platform` | `sdm660` |
+
+## Verified A/B partition layout
+
+Read-only commands:
 
 ```bash
-# Example only: inspect output locally before sharing or committing.
-fastboot getvar all 2>&1
+fastboot getvar partition-size:boot_a
+fastboot getvar partition-size:boot_b
+fastboot getvar partition-size:dtbo_a
+fastboot getvar partition-size:dtbo_b
+fastboot getvar partition-size:vbmeta_a
+fastboot getvar partition-size:vbmeta_b
+fastboot getvar has-slot:boot
+fastboot getvar has-slot:dtbo
+fastboot getvar has-slot:vbmeta
 ```
 
-**Do not publish** serial numbers, IMEI, device identifiers, unlock tokens, or personal information. Avoid committing raw `fastboot getvar all` output without redaction.
+Observed results:
 
-Return to Android:
+| Partition | Size (hex) | Size |
+|---|---:|---:|
+| boot_a | `0x4000000` | 64 MiB |
+| boot_b | `0x4000000` | 64 MiB |
+| dtbo_a | `0xA00000` | 10 MiB |
+| dtbo_b | `0xA00000` | 10 MiB |
+| vbmeta_a | `0x10000` | 64 KiB |
+| vbmeta_b | `0x10000` | 64 KiB |
 
-```bash
-fastboot reboot
-```
+Fastboot reports `has-slot: yes` for boot, dtbo, and vbmeta. The active slot at the time of inspection was `b`.
 
-## Stop conditions
+## Safety and next steps
 
-Stop and investigate before proceeding if:
-- product/codename does not match the expected Nokia 7.2 device;
-- bootloader state is locked, unknown, or contradictory;
-- the handset reports an unusual product/SKU;
-- the device cannot return to Android normally;
-- the only proposed next step requires writing a partition.
+All checks recorded here are read-only. No partition has been flashed, erased, formatted, or modified as part of this reconnaissance.
 
-No custom boot image should be attempted until exact device identity, kernel/DT compatibility, and recovery procedures are established.
+Do not run `fastboot flash`, `fastboot erase`, `fastboot format`, `fastboot set_active`, or boot an unvalidated image. Before any experimental boot, establish a device-specific recovery path and verify the exact boot image format, kernel configuration, device tree, boot chain, and partition compatibility.
+
+The next investigation should remain read-only: identify the boot image format and collect device-tree/kernel information through supported Android interfaces or trusted device-specific sources. Do not assume that an unlocked bootloader alone makes a bare-metal payload bootable.
