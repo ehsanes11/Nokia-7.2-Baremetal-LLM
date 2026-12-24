@@ -332,3 +332,21 @@ For OTA payload inspection, the candidate selected for evaluation is `ssut/paylo
 This tool is preferred over installing an unverified Python script into the user's Anaconda base environment. The upstream project documents an `xz` dependency. Before installation, inspect the local Homebrew formula and dependency status. Install only on macOS, preferably via Homebrew, and use the tool initially only to list payload partitions. Do not extract images until the manifest has been reviewed and sufficient disk space confirmed.
 
 Upstream documentation: https://github.com/ssut/payload-dumper-go
+
+
+## Homebrew formula and Go toolchain inspection — 2026-12-24
+
+The user's macOS host reported:
+
+- `go version go1.26.5 darwin/amd64`
+- Homebrew formula `payload-dumper-go`: stable 2.1.0, Apache-2.0, not installed.
+- Homebrew formula `payload-dumper-go` declares build dependency `go` and required dependency `xz`.
+- Homebrew formula `xz`: stable 5.8.5, not installed.
+
+The upstream README documents Homebrew installation (`brew install payload-dumper-go`), direct ZIP input, and `-l` to list payload partitions without extracting images. It also documents `-p` for selected partition extraction. The official README reports SHA-256 verification of operation data and output images and warns that some delta operations (PUFFDIFF, ZUCCHINI, LZ4DIFF_*) are not supported yet.
+
+References:
+- https://github.com/ssut/payload-dumper-go
+- https://pkg.go.dev/github.com/ssut/payload-dumper-go
+
+Next host-only step: install via the Homebrew formula and run `payload-dumper-go -l` against the local OTA ZIP. This should be limited to listing the manifest at first; do not extract or apply the suspicious Android 9-era package before its provenance is resolved. The command reads only the local archive and does not interact with the phone.
