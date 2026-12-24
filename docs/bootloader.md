@@ -402,3 +402,21 @@ payload-dumper-go -p boot -o ota_boot_inspection DDV-1390-0-00WW-B01-update_ench
 ```
 
 The tool reported the `boot` partition (67 MB) extracted to 100% with no visible error. The actual output filename, exact byte size, and digest have not yet been confirmed. The extracted image is a host-side inspection artifact only; it has not been flashed or booted. The OTA provenance concerns remain unresolved, so this image must not be used as a device boot image.
+
+
+## Boot image component comparison — 2026-12-24
+
+Compared the OTA-extracted `ota_boot_inspection/boot.img` with local `magisk_patched-30700_aTLIJ.img` using the Android boot image v0 header layout and SHA-256 of the kernel and ramdisk payloads.
+
+| Field | OTA boot | Magisk-patched file |
+|---|---:|---:|
+| File size | 67,108,864 bytes | 67,108,864 bytes |
+| Page size | 4,096 | 4,096 |
+| Kernel size | 14,576,478 bytes | 14,529,640 bytes |
+| Kernel SHA-256 | `af8026a10c016f3b08bcc5dd0a23ec08bbe2444770f5d1284c475128168a5ce0` | `6787448dcd19327cde1d1ab85fc8ccf1602dd8b6194fc6cac96b73cf3346aae0` |
+| Ramdisk size | 6,542,115 bytes | 6,588,565 bytes |
+| Ramdisk SHA-256 | `33d478d4d72ec043ced1efa5b6163c32a8f34ae446a3ddfd1145909d3f9389c5` | `f59a1daf1086e17a293bf1be301f9b8718c08d449402c7645eb029c41e2d7de9` |
+| Second size | 0 | 0 |
+| Reported DT size field | 1 | 1 |
+
+Both images have the same reported boot command line and page size, but both kernel and ramdisk payload hashes differ. This means the Magisk-patched image is not a simple ramdisk-only modification of this extracted OTA boot image. Its source boot image is not established. Do not flash or boot either image based on this comparison. Next investigation: inspect embedded kernel version/build strings from the two kernel payloads and compare ramdisk contents offline.
