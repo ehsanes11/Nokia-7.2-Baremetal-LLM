@@ -2,14 +2,39 @@
 
 ## Objective
 
-Find the exact device-tree (DT) and kernel source corresponding to this handset's model, SKU, and Android firmware. The community device-tree repository `TeamWin/android_device_nokia_DDV_sprout` identifies Nokia 7.2 as `DDV_sprout`. Treat this as a source lead only; confirm the exact codename and SKU on the handset before using any device files.
+Find the exact device-tree (DT) and kernel source corresponding to this handset's model, SKU, and firmware. The community device-tree repository `TeamWin/android_device_nokia_DDV_sprout` identifies Nokia 7.2 as `DDV_sprout`; treat this as a source lead only.
+
+## Verified handset observations
+
+Read-only Android queries reported:
+
+| Item | Observed value |
+|---|---|
+| Product/model | Nokia 7.2 |
+| Device codename | `DDV_sprout` |
+| SoC platform | Qualcomm `sdm660` |
+| Android system fingerprint | `Nokia/Daredevil_00WW/DDV_sprout:11/RKQ1.210607.001/00WW_3_690:user/release-keys` |
+| Kernel | `Linux localhost 4.4.205-black_caps+ #1 SMP PREEMPT Sun Sep 1 17:56:27 IST 2024 aarch64` |
+| Active slot suffix | `_b` |
+| Device-tree path | `/sys/firmware/devicetree/base` exists |
+| proc device-tree | `/proc/device-tree` symlinks to `/sys/firmware/devicetree/base` |
+
+The property `ro.bootimage.build.fingerprint` returned:
+
+```text
+Nokia/Daredevil_00WW/DDV_sprout:10/QKQ1.191014.001/00WW_2_340:user/release-keys
+```
+
+This differs from the Android 11 system fingerprint. The discrepancy is unresolved; do not assume it proves that an Android 10 boot image is currently active. Verify the relevant boot/vendor properties and firmware provenance before selecting kernel sources or images.
+
+The command `adb shell cat /proc/cmdline` returned `Permission denied` in the unrooted Android shell. This is a permissions limitation, not evidence of a kernel fault.
 
 ## Required evidence
 
 1. Exact model/SKU and product codename from the handset.
-2. Android build fingerprint and vendor/build version.
+2. System, vendor, and boot-image fingerprints/build versions.
 3. Kernel version from `adb shell uname -a`.
-4. Device-tree compatibility and board identifiers from trusted sources or extracted read-only images.
+4. Device-tree model and compatible strings.
 5. Kernel source release matching the installed firmware, where available.
 6. Relevant boot image format, header version, and vendor_boot/init_boot arrangement, if applicable.
 
@@ -19,11 +44,14 @@ Find the exact device-tree (DT) and kernel source corresponding to this handset'
 adb shell uname -a
 adb shell getprop ro.product.device
 adb shell getprop ro.build.fingerprint
+adb shell getprop ro.vendor.build.fingerprint
 adb shell getprop ro.boot.hardware
 adb shell getprop ro.bootimage.build.fingerprint
+adb shell getprop ro.boot.slot_suffix
+adb shell ls /sys/firmware/devicetree/base
 ```
 
-Do not extract proprietary firmware from untrusted sources or commit copyrighted binaries. Keep any locally acquired boot/vendor images outside this repository unless redistribution rights are explicit.
+Do not extract proprietary firmware from untrusted sources or commit copyrighted binaries. Keep locally acquired boot/vendor images outside this repository unless redistribution rights are explicit.
 
 ## Comparison with upstream baremetal.llm
 
