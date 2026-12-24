@@ -325,3 +325,24 @@ The live CMA total (172 MiB) is notably smaller than the `linux,cma` Device Tree
 `MemAvailable` is the Linux estimate of memory available to user-space without swapping, not a physically free range for a bare-metal payload. `MemFree` is likewise not a physical address map. The runtime figures cannot identify the locations of kernel, CMA, secure-world, firmware, or other reserved allocations.
 
 **Assessment:** Linux sees about 5.60 GiB of RAM. The physical resource map remains unknown because `/proc/iomem` is not readable to the unprivileged shell. No physical address range is approved for bare-metal use. Continue with read-only evidence gathering; do not attempt to reclaim or overwrite any reserved region.
+
+
+## Reconfirmation of live DT root strings and UART status — 2026-12-24
+
+A further read-only ADB query reconfirmed the live root properties:
+
+- model: `Qualcomm Technologies, Inc. SDM 636 PM660 + PM660L MTP`
+- compatible strings: `qcom,sdm636-mtp`, `qcom,sdm636`, `qcom,mtp`
+
+It also reconfirmed the four UART statuses:
+
+| UART node | Live DT status |
+|---|---|
+| `uart@c16f000` | `disabled` |
+| `uart@c170000` | `disabled` |
+| `uart@c1af000` | `ok` |
+| `uart@c1b0000` | `disabled` |
+
+This reproduces the earlier live-DT observations. In particular, the `0xc170000` address appearing in the legacy OTA/Magisk boot-image early-console command line corresponds to a UART node disabled in the currently running live DT, while `0xc1af000` is the only enabled `qcom,msm-hsuart-v14` node among these four. This remains a discrepancy to investigate, not proof of a broken console: the inspected boot images are not established as the active LineageOS boot image, and bootloader fixups/overlays or separate serial aliases may affect the actual console path.
+
+The root compatible strings continue to identify an SDM636 MTP profile, while the separately decoded live `qcom,msm-id = <317 0>` matches SDM660. The root strings alone must not override the stronger silicon selector evidence. No device-tree property or handset partition was modified.
