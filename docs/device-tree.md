@@ -374,3 +374,8 @@ The live Device Tree `/psci/compatible` property was read-only queried and retur
 ## PSCI calling convention — captured 2026-12-24
 
 The live Device Tree `/psci/method` property returned bytes `73 6d 63 00`, which decode as the NUL-terminated string `smc`. Combined with `compatible = "arm,psci-1.0"`, the DT specifies PSCI 1.0 calls through the ARM Secure Monitor Call (SMC) conduit, not HVC. This is the declared DT contract; actual firmware behavior and permitted calls from a future bare-metal execution context remain to be validated. No handset settings or partitions were modified.
+
+
+## PSCI node contents — captured 2026-12-24
+
+A read-only listing of `/sys/firmware/devicetree/base/psci` showed only `compatible`, `method`, and `name`. No separate reset child/property was exposed in this node listing. This does not imply PSCI system-reset support is absent: PSCI function availability is part of the firmware interface and is not represented as one Device Tree file per function. Do not issue experimental SMC calls from the running OS. The platform's reset-controller/restart nodes and the firmware handoff contract remain to be inspected.
