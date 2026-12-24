@@ -253,3 +253,10 @@ Interpretation is not yet finalized. The map likely contains three entries, but 
 - A separate node `/soc/qcom,limit_info-0` has phandle `0x2`. This does not establish it as an interrupt controller; its role must be checked before interpreting any map entry.
 - The prior `od -tu4` output is host-endian and therefore not suitable for interpreting big-endian Device Tree cells. Use `od -An -v -tx1` or decode each 4-byte big-endian cell explicitly.
 - FDT remains 411640 bytes with SHA-256 `81742cc4a90ce129dc6365f4195ee8e2899ec50425aee3322e9c3467c962b53e`.
+
+
+## GIC path verification and unresolved phandle 2 (2026-12-24)
+
+- Correct GIC path was successfully read: `/soc/interrupt-controller@17a00000`; compatible `arm,gic-v3`, `#address-cells=1`, `#interrupt-cells=3`, phandle `0x1`, and the zero-length `interrupt-controller` property are present.
+- The previously discovered phandle-2 path `/soc/qcom,limit_info-0` could not be opened in the subsequent capture (no `compatible`, cell-count, or interrupt-controller property at that path). Treat the phandle-2 target as unresolved until a fresh traversal identifies the exact live node path; do not infer it is an interrupt controller.
+- UART `interrupt-map` remains 64 bytes. The raw bytes must be parsed using Device Tree entry grammar and the actual parent cell counts; do not interpret the prior `od -tu4` output as big-endian values. Mapping is still unresolved.
