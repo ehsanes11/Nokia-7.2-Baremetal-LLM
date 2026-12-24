@@ -99,3 +99,22 @@ The upstream bare-metal target is currently specific to Xiaomi POCO F3 (`alioth`
 - watchdog/reset behavior.
 
 Every feature must be marked as observed, implemented, tested, or unknown. Do not claim support based only on SoC similarity.
+
+
+## Decoded Qualcomm identifiers — SDM660 confirmed
+
+The following raw Device Tree cells were read from the live handset and decoded as big-endian 32-bit values:
+
+| Property | Raw bytes | Decoded cells |
+|---|---|---|
+| `qcom,msm-id` | `00 00 01 3d 00 00 00 00` | `<317 0>` |
+| `qcom,board-id` | `00 00 00 08 00 00 00 00` | `<8 0>` |
+| `qcom,pmic-id` | 56 bytes, three tuples | `<0x0001001b 0x0101011a 0 0>`, `<0x0001001b 0x0201011a 0 0>`, `<0x0001001b 0x0102001a 0 0>` |
+
+The `qcom,msm-id` value `317` matches Qualcomm SDM660 device-tree definitions (`qcom,msm-id = <317 0x0>` in `sdm660.dtsi`). This resolves the earlier SoC discrepancy: the handset's SoC is SDM660, consistent with the Nokia 7.2 model, `ro.board.platform=sdm660`, and the Adreno 512 GPU query.
+
+The live DT root `model` / `compatible` strings still say `SDM 636` / `qcom,sdm636-*`. Do not treat those root strings alone as the silicon identity. The exact board-compatible naming appears to be inherited from or shared with an SDM636 MTP device-tree profile, while the silicon MSM ID is the stronger discriminator for the SoC. Keep the naming discrepancy documented until the exact Nokia DDV kernel source and its DTS selection are inspected.
+
+A public Qualcomm-derived `sdm660.dtsi` source defines model `SDM 660`, compatible `qcom,sdm660`, and MSM ID 317. A public `sdm636-mtp.dts` source has the same board ID `<8 0>` and PMIC ID tuples seen on this handset, but uses the SDM636 MTP root compatible strings. These references demonstrate why board-compatible strings and silicon MSM ID must be considered separately.
+
+**Current conclusion:** SoC = Qualcomm Snapdragon 660 / SDM660; board DT label = SDM636 MTP-compatible profile; exact DDV-specific source mapping remains to be verified. No firmware or partition has been modified.
