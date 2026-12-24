@@ -233,3 +233,47 @@ Thus `uart@c1af000` is the only one of these four explicitly enabled by the live
 The architectural timer is a relevant candidate for timekeeping, but a bare-metal port still needs to confirm access at the intended exception level, timer frequency/counter behavior, interrupt routing, and required system-register setup. Do not assume the memory-mapped timer is interchangeable with the architectural timer.
 
 **Current hardware discovery assessment:** CPU nodes/MPIDRs, PSCI enable-method, GICv3 compatibility, one DT-enabled Qualcomm HS UART, and the ARMv8 architectural timer have been observed. Exact cluster membership, usable physical UART route, GIC register translation/routing, timer operational details, and boot-time CPU/exception-level state remain unverified. All observations were read-only; no handset partitions or settings were changed.
+
+
+## Live RAM and reserved-memory map — captured 2026-12-24
+
+The live `/memory` node reports `device_type = "memory"` and two 64-bit address/size tuples. Interpreting the big-endian cells using the root's two address cells and two size cells:
+
+| RAM bank | Start | Size | End (exclusive) |
+|---|---:|---:|---:|
+| 0 | `0x80000000` | `0x80000000` (2 GiB) | `0x100000000` |
+| 1 | `0x100000000` | `0xFD8C0000` (about 4 GiB) | `0x1FD8C0000` |
+
+The two ranges are contiguous. Total DT-described RAM is `0x17D8C0000` bytes (approximately 6 GiB). This is compatible with the earlier Android-visible memory figure of about 5.6 GiB, allowing for reserved and unavailable memory. The root and reserved-memory cell-count properties should be retained alongside this interpretation when producing a formal map.
+
+### Fixed reserved regions
+
+The following `reg` tuples were read from the live `/reserved-memory` children. Sizes are decoded from the final 64-bit cell pair.
+
+| Node | Start | Size | DT flags / compatible |
+|---|---:|---:|---|
+| `wlan_msa_guard@85600000` | `0x85600000` | `0x00100000` (1 MiB) | `no-map`; `removed-dma-pool` |
+| `wlan_msa_mem@85700000` | `0x85700000` | `0x00100000` (1 MiB) | `no-map`; `removed-dma-pool` |
+| `removed_regions@85800000` | `0x85800000` | `0x03700000` (55 MiB) | `no-map`; `removed-dma-pool` |
+| `modem_fw_region@8ac00000` | `0x8AC00000` | `0x07E00000` (126 MiB) | `no-map`; `removed-dma-pool` |
+| `adsp_fw_region@92a00000` | `0x92A00000` | `0x01E00000` (30 MiB) | `no-map`; `removed-dma-pool` |
+| `pil_mba_region@94800000` | `0x94800000` | `0x00200000` (2 MiB) | `no-map`; `removed-dma-pool` |
+| `cdsp_fw_region@94a00000` | `0x94A00000` | `0x00600000` (6 MiB) | `no-map`; `removed-dma-pool` |
+| `splash_region@9d400000` | `0x9D400000` | `0x02300000` (35 MiB) | no `no-map` property observed |
+| `dfps_data_mem@0x9f7ff000` | `0x9F7FF000` | `0x00001000` (4 KiB) | no `no-map` property observed |
+
+A present zero-length `no-map` property is a boolean DT property. It means the OS must not create its ordinary mapping for that region; it is not a numeric value. The `removed-dma-pool` compatible string also signals that these regions are not ordinary general-purpose RAM pools.
+
+### Reserved-memory nodes without a fixed `reg` in the captured output
+
+The following nodes were present but had no `reg` property in the captured output:
+
+- `adsp_region` — `shared-dma-pool`, `reusable`
+- `linux,cma` — `shared-dma-pool`, `reusable`
+- `qseecom_region` — `shared-dma-pool`, `reusable`
+- `secure_region` — `shared-dma-pool`, `reusable`
+- `venus_fw_region` — `shared-dma-pool`, `reusable`
+
+These may be dynamically allocated reserved-memory pools. Their `size`, `alignment`, `alloc-ranges`, and any other properties were not included in the previous command, so their final physical ranges and sizes remain unknown.
+
+**Safety conclusion:** do not use any fixed reserved range for bare-metal code or data. Also do not assume that all unlisted RAM is safe: the dynamic pools, bootloader/firmware handoff, secure-world use, kernel placement, and runtime allocations still need investigation. This is an observed live Linux DT memory description, not yet a standalone bare-metal memory map. All queries were read-only; no memory or partition contents were modified.
