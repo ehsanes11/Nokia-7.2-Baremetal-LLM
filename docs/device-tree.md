@@ -369,3 +369,8 @@ The `cpu-map` core references previously read as phandles `0x13`–`0x16` for cl
 ## PSCI interface version — captured 2026-12-24
 
 The live Device Tree `/psci/compatible` property was read-only queried and returned `arm,psci-1.0`. The CPU nodes also advertise `enable-method = "psci"`. This confirms that the live DT describes PSCI 1.0 as the CPU power/enable interface. It does not by itself prove which PSCI functions the resident firmware implements or that a standalone payload can call them in its eventual execution context; the boot handoff and conduit still need verification. No device settings or partitions were modified.
+
+
+## PSCI calling convention — captured 2026-12-24
+
+The live Device Tree `/psci/method` property returned bytes `73 6d 63 00`, which decode as the NUL-terminated string `smc`. Combined with `compatible = "arm,psci-1.0"`, the DT specifies PSCI 1.0 calls through the ARM Secure Monitor Call (SMC) conduit, not HVC. This is the declared DT contract; actual firmware behavior and permitted calls from a future bare-metal execution context remain to be validated. No handset settings or partitions were modified.
