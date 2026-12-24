@@ -397,3 +397,13 @@ The live node `/soc/restart@10ac000` returned:
 The compatible string identifies the Qualcomm PS_HOLD restart-controller binding. The `reg` property contains two address/size pairs when interpreted as four big-endian 32-bit cells: address `0x010AC000`, size `0x4`; address `0x01FD3000`, size `0x4`. This interpretation assumes the parent `/soc` bus uses one address cell and one size cell; confirm its `#address-cells` and `#size-cells` before using these ranges in code. An absent `status` normally means the node is available under Device Tree conventions, but the effective binding and driver behavior still need source confirmation.
 
 This is strong evidence for a Qualcomm PS_HOLD-based system restart mechanism. Do not write to either register or experiment with reset from the live phone. A future bare-metal implementation must validate the exact SoC binding, register semantics, secure access requirements, and whether PSCI SYSTEM_RESET should be used instead. No reset was triggered and no hardware state was modified.
+
+
+## SoC bus address/size cell widths — captured 2026-12-24
+
+The live `/soc/#address-cells` and `/soc/#size-cells` properties were read with `od -tu4`, which displayed `16777216` for each because the tool interpreted the big-endian bytes as a host-endian 32-bit integer. The raw cell value is `00 00 00 01` for both properties, so the correct Device Tree values are:
+
+- `/soc/#address-cells = <1>`
+- `/soc/#size-cells = <1>`
+
+This confirms that each `reg` tuple under `/soc` is one 32-bit address cell followed by one 32-bit size cell. Therefore the PS_HOLD node's two tuples decode as address `0x010AC000`, size `0x4`; and address `0x01FD3000`, size `0x4`. This is a structural interpretation only; no register was accessed or written.
