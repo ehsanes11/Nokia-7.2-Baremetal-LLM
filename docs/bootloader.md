@@ -225,3 +225,30 @@ which avbtool
 All four commands returned `not found`. Therefore none of these executable names is currently available through the host shell's `PATH`. This does not prove that no equivalent tools or scripts exist elsewhere on the Mac.
 
 No tools were installed and no device or partition was modified. The next safe route is to locate an authentic ROM package or boot image already available to the user, verify its provenance and checksum, then use trusted host-side parsers to inspect a copy. Do not obtain a boot image by reading the raw phone block device without an explicitly authorized, safe acquisition method.
+
+
+## Local firmware archive and patched boot image discovery — 2026-12-24
+
+The macOS host search found these files under `~/Downloads/nokia root`:
+
+- `DDV-1390-0-00WW-B01-update_enchanted.zip`
+- `833c052838239419faa9a4510da474c8b0caf7e3.zip`
+- `magisk_patched-30700_aTLIJ.img`
+
+Read-only `unzip -l` output showed that both ZIP archives contain a `payload.bin` of 1,590,468,315 bytes. The first archive is labelled as signed by `nDasJoWo`; the second as signed by `SignApk`. Archive listing alone does not establish authenticity, integrity, exact firmware version, or that either archive matches the currently installed custom ROM. The two archives may contain identical payloads, but this has not yet been verified.
+
+The host `file` utility identified `magisk_patched-30700_aTLIJ.img` as an Android boot image and reported:
+- kernel offset: `0x8000`
+- ramdisk offset: `0x1000000`
+- page size: 4096
+- command line includes `androidboot.console=ttyMSM0`
+- command line includes `earlycon=msm_serial_dm,0xc170000`
+- command line includes `androidboot.hardware=qcom`
+
+This is a Magisk-patched image by filename, not an authenticated stock image. Its exact source build, partition origin, kernel/ramdisk contents, and relationship to the currently running phone remain unverified. Do not flash or boot it.
+
+The reported early-console address `0xc170000` is noteworthy because the previously inspected live Device Tree marked `uart@c170000` disabled, while another UART node `uart@c1af000` was marked `ok`. This discrepancy requires investigation and is not enough to conclude the boot image is incompatible: bootloader console settings, DT fixups/overlays, and the actual console path must be checked.
+
+The attempted SHA-256 command in the user's terminal transcript produced no visible digest output, so no hashes are recorded here. Obtain hashes with a single-line command before trusting or comparing the archives.
+
+All inspection so far is host-side and read-only. No image has been flashed or written to the phone.
