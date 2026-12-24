@@ -260,3 +260,14 @@ Interpretation is not yet finalized. The map likely contains three entries, but 
 - Correct GIC path was successfully read: `/soc/interrupt-controller@17a00000`; compatible `arm,gic-v3`, `#address-cells=1`, `#interrupt-cells=3`, phandle `0x1`, and the zero-length `interrupt-controller` property are present.
 - The previously discovered phandle-2 path `/soc/qcom,limit_info-0` could not be opened in the subsequent capture (no `compatible`, cell-count, or interrupt-controller property at that path). Treat the phandle-2 target as unresolved until a fresh traversal identifies the exact live node path; do not infer it is an interrupt controller.
 - UART `interrupt-map` remains 64 bytes. The raw bytes must be parsed using Device Tree entry grammar and the actual parent cell counts; do not interpret the prior `od -tu4` output as big-endian values. Mapping is still unresolved.
+
+
+## UART interrupt-map structured decode (2026-12-24)
+
+The 64-byte `interrupt-map` is 16 big-endian 32-bit cells. Given UART child `#address-cells=0`, `#interrupt-cells=1`, and the GIC parent (`phandle=1`) with `#address-cells=1`, `#interrupt-cells=3`, the cells parse cleanly as three entries of widths 6, 6, and 4 cells:
+
+1. Child specifier `<0>` -> parent phandle `<1>` (GIC), parent unit address `<0>`, GIC interrupt specifier `<0 113 0>`.
+2. Child specifier `<1>` -> parent phandle `<1>` (GIC), parent unit address `<0>`, GIC interrupt specifier `<0 239 0>`.
+3. Child specifier `<2>` -> parent phandle `<0xe1>`, parent unit address `<0x11>`, parent interrupt specifier `<0>`.
+
+This resolves the previous cell-boundary ambiguity: the map contains three entries, not four. The third parent phandle is `0xe1` (225 decimal), not `0x2`; the unrelated `qcom,limit_info-0` phandle 2 is not involved. The first two entries are GIC SPI-type specifiers with numbers 113 and 239 under the standard GIC binding; do not call these Linux IRQ numbers. The third entry's parent node and cell-count properties still need resolution. The `interrupt-map-mask` is `0xffffffff` and each child specifier is matched exactly. Flags cell values are zero; leave trigger interpretation unassigned pending binding/driver evidence.
