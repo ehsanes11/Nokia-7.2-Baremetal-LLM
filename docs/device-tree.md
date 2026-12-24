@@ -496,3 +496,19 @@ Using the confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>`, th
 | 2 | `0x0C184000` | `0x1F000` (124 KiB) |
 
 The first range matches the UART node unit address. The second is an additional resource described by the same node; its role must be identified from the Qualcomm UART binding and matching driver/source before use. Although this node is the only one of the four inspected `qcom,msm-hsuart-v14` nodes marked `status = "ok"`, that does not alone prove it is the active boot console or externally routed UART. No MMIO registers were accessed or modified.
+
+
+## Enabled UART clock references — captured 2026-12-24
+
+The live UART node `/soc/uart@c1af000` reports two NUL-separated clock names:
+
+- `core_clk`
+- `iface_clk`
+
+Its `clocks` property contains raw big-endian cells:
+
+```text
+<0xa1 0x37 0xa1 0x2e>
+```
+
+This appears to encode two clock references to provider phandle `0xa1`, with provider-specific clock specifiers `0x37` and `0x2e`, corresponding in order to `core_clk` and `iface_clk`. The provider node and its `#clock-cells` binding must be inspected before assigning clock IDs or frequencies. No clock was enabled, disabled, or reconfigured.
