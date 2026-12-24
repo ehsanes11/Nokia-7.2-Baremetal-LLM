@@ -184,3 +184,15 @@ Latest read-only capture:
 - The pinctrl-handles grep returned no output; this may reflect debugfs permissions or path availability and does not supersede the earlier confirmed `sleep` state.
 
 No device settings or hardware state were changed. IRQ allocation/name, wakeup IRQ enablement, and exact runtime TTY ownership remain unverified.
+
+
+## UART IRQ table capture and candidate-driver lifecycle (2026-12-24)
+
+The latest runtime capture shows:
+- `/proc/interrupts` contains no row named `uart`, `msm_hs`, `c1af000`, or `bam`; the full table was captured. This does not prove the UART has no IRQ resources: the driver can obtain IRQ numbers from DT during probe without registering/enabling handlers until port startup.
+- The UART DT node exposes three `interrupt-names`: `core_irq`, `bam_irq`, and `wakeup_irq`. Its `interrupts` property is 12 bytes (three 32-bit big-endian cells); `interrupt-parent` is 4 bytes. Previous `od -tx4` output is host-endian and should not be read as correctly decoded DT cell values. Need decode with `od -An -tx1` and resolve the parent phandle before interpreting the specifiers.
+- Device remains bound to `msm_serial_hs`; TTY sysfs `ttyHS0` exists. Runtime status remains `suspended`.
+- Candidate driver source obtains `core_irq` and `bam_irq` with `platform_get_irq_byname()` during probe, and obtains `wakeup_irq` optionally. In this candidate, `msm_hs_startup()` requests the wakeup IRQ only when `is_use_low_power_wakeup(msm_uport)` is true; it then disables it and calls `irq_set_irq_wake(..., 1)`. The UART core IRQ/BAM interrupt handling is likewise associated with port startup, not necessarily visible as named `/proc/interrupts` entries while the TTY is closed. Exact behavior remains conditional on source identity.
+- Candidate probe calls `msm_hs_unconfig_uart_gpios()` before registering the UART port, then initializes runtime PM. This is a concrete candidate-source explanation for the observed `sleep` pinctrl state when the port is not opened; it is stronger than attributing that state to runtime suspend.
+- `dmesg` UART grep returned only general wakeup/PM lines and SELinux audit denials; no UART probe/startup error line was captured. Absence of a matching line in this filtered tail is not proof no earlier log exists.
+- TTY attributes exist, but permissions restrict reads of several fields. No writes or device-state changes were performed.
