@@ -542,3 +542,8 @@ A read-only listing of `/soc/clock-controller@100000` showed only `#clock-cells`
 ## SDM660 GCC reset-controller cell width — captured 2026-12-24
 
 The GCC node `/soc/clock-controller@100000/#reset-cells` returned raw bytes `00 00 00 01`, confirming `#reset-cells = <1>`. Reset consumers therefore provide one provider-specific reset ID cell per reset reference. This does not identify any particular UART reset ID; inspect the UART node's `resets` and `reset-names` properties and resolve their provider before documenting one. No reset was asserted or changed.
+
+
+## UART reset dependencies — captured 2026-12-24
+
+The live UART node `/soc/uart@c1af000` has neither a `reset-names` nor a `resets` property. Therefore, this Device Tree node does not declare an explicit reset-controller dependency for the UART. This does not prove the UART block never requires reset sequencing: reset may be handled by firmware, a parent/driver sequence, or SoC-specific initialization. No reset operation was performed.
