@@ -252,3 +252,40 @@ The reported early-console address `0xc170000` is noteworthy because the previou
 The attempted SHA-256 command in the user's terminal transcript produced no visible digest output, so no hashes are recorded here. Obtain hashes with a single-line command before trusting or comparing the archives.
 
 All inspection so far is host-side and read-only. No image has been flashed or written to the phone.
+
+
+## OTA metadata and local file hashes — 2026-12-24
+
+The user inspected `DDV-1390-0-00WW-B01-update_enchanted.zip` without extracting or installing it. Its `META-INF/com/android/metadata` reports:
+
+| Field | Value |
+|---|---|
+| `ota-type` | `AB` |
+| `pre-device` | `DDV_sprout` |
+| `post-build` | `Nokia/Daredevil_00WW/DDV_sprout:9/PKQ1.190118.001/00WW_1_390:user/release-keys` |
+| `post-build-incremental` | `00WW_1_390` |
+| `post-sdk-level` | `28` (Android 9) |
+| `post-security-patch-level` | `2099-12-05` |
+| `post-timestamp` | `4102403430` |
+
+The archive listing labelled its signer as `nDasJoWo`. These metadata values are unusual: the patch level and timestamp are future-dated, and the build is Android 9-era. This raises a provenance/integrity concern but does not alone prove malicious modification. Do not treat this package as a trusted stock firmware source until its origin and cryptographic signature are independently verified.
+
+The archive's `payload_properties.txt` reports:
+- `FILE_SIZE=1590468315`
+- `FILE_HASH=60WglTKGpDUkBJhzZgkQ3hAxnq0woUdbE9IDzmvo7oU=`
+- `METADATA_SIZE=115335`
+- `METADATA_HASH=RJWB3UU9DYczUfFfZWausJ3WBKaCt+19EXA0qXCC+nA=`
+
+Local SHA-256 digests reported by the host:
+
+| File | SHA-256 |
+|---|---|
+| `DDV-1390-0-00WW-B01-update_enchanted.zip` | `416e4cf968a4c2588a1c177e0aab1bb203284741dc4613ba1e322d8e285c946f` |
+| `833c052838239419faa9a4510da474c8b0caf7e3.zip` | `64b333f27911c1bdaa154353a7435a779eefd461b114a46a1097f533bad45af2` |
+| `magisk_patched-30700_aTLIJ.img` | `f802187767dcd25e08a9a2ea80ed5151139159ac83507b59ddf6c5c987c65d71` |
+
+The two ZIP archives have different whole-file hashes. Their payload contents have not yet been compared. Whole-file hashes alone do not establish authenticity; an independently trusted expected digest or verified signing chain is needed. The payload property hash is a Base64-encoded payload digest and can be checked after safely extracting/streaming the payload.
+
+The patched image's `file` output remains: Android bootimg, kernel offset `0x8000`, ramdisk offset `0x1000000`, page size 4096, command line containing `androidboot.console=ttyMSM0`, `earlycon=msm_serial_dm,0xc170000`, and `androidboot.hardware=qcom`.
+
+No files were flashed or installed on the handset.
