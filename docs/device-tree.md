@@ -118,3 +118,29 @@ The live DT root `model` / `compatible` strings still say `SDM 636` / `qcom,sdm6
 A public Qualcomm-derived `sdm660.dtsi` source defines model `SDM 660`, compatible `qcom,sdm660`, and MSM ID 317. A public `sdm636-mtp.dts` source has the same board ID `<8 0>` and PMIC ID tuples seen on this handset, but uses the SDM636 MTP root compatible strings. These references demonstrate why board-compatible strings and silicon MSM ID must be considered separately.
 
 **Current conclusion:** SoC = Qualcomm Snapdragon 660 / SDM660; board DT label = SDM636 MTP-compatible profile; exact DDV-specific source mapping remains to be verified. No firmware or partition has been modified.
+
+
+## Candidate kernel source match — not yet proven exact
+
+A public source candidate was inspected:
+
+- Repository: `Nokia-SDM660/android_kernel_nokia_FIH-SDM660`
+- Repository URL: https://github.com/Nokia-SDM660/android_kernel_nokia_FIH-SDM660
+- Search result file: `arch/arm64/configs/SAT-perf_defconfig`
+- Observed config header: `Linux/arm64 4.4.205 Kernel Configuration`
+- Observed `CONFIG_LOCALVERSION="-black_caps"`
+- The same config enables `CONFIG_ARCH_QCOM=y`, `CONFIG_ARCH_SDM660=y`, and `CONFIG_ARCH_SDM630=y`.
+- The indexed source revision shown for this file was `93d5001a0f1ec788dcfaaeca429e19b27fd67f2a`.
+
+This is a strong **candidate-family match** for the handset's reported `4.4.205-black_caps+` kernel: both the kernel release and local version suffix align, and the config targets Qualcomm SDM660. It is not proof that this exact source revision produced the installed September 2024 kernel binary. The public repository search did not find `DDV_sprout` in the indexed source, so device-specific DTS selection and build provenance remain unresolved.
+
+The repository also contains `arch/arm64/configs/vendor/sdm660_defconfig`; it is an additional platform configuration lead, not evidence by itself that it was the config used for this handset.
+
+### Verification still required
+
+1. Obtain the running kernel's build metadata/config, if exposed (for example `/proc/config.gz`, kernel build strings, or a matching boot image inspected read-only).
+2. Compare the source repository's branch/commit history and relevant DTS files with the installed ROM's device tree and build manifests.
+3. Identify the exact defconfig and compiler/toolchain used for the installed build.
+4. Compare the running kernel's module set and symbol/version metadata with the candidate source build, where accessible.
+
+**Assessment:** kernel source candidate = high relevance; exact binary/source identity = unverified. Do not build a replacement image or attempt to boot/flash this source based on the version-string match alone. No device writes have been performed.
