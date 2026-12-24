@@ -441,3 +441,15 @@ The uncompressed hashes differ, so the decompressed kernel byte streams are not 
 `Linux version 4.4.153-perf+ (jenkins@sz-ubuntu-104) (gcc version 4.9.x 20150123 (prerelease) (GCC) ) #1 SMP PREEMPT Sat Dec 14 15:56:33 CST 2019`.
 
 This differs from the currently running device kernel reported as `4.4.205-black_caps+` built 2024-09-01. Therefore, neither image is established as the active boot image for the current LineageOS installation. The gzip trailing-garbage warning remains to be investigated; it may indicate appended data after the gzip stream, so exact decompressed payload boundaries and trailing bytes must be examined before further comparison. No flashing or booting was performed.
+
+
+## Appended data after gzip kernel stream — 2026-12-24
+
+A Python `zlib.decompressobj(31)` inspection found that each extracted kernel payload consists of a complete gzip stream followed by 1,639,653 bytes of appended data:
+- OTA: total kernel payload 14,576,478 bytes; gzip stream 12,936,825 bytes; decompressed output 39,710,728 bytes.
+- Magisk-patched: total kernel payload 14,529,640 bytes; gzip stream 12,889,987 bytes; decompressed output 39,710,728 bytes.
+- Both appended-data regions begin with FDT magic `d0 0d fe ed` (Device Tree Blob), followed by a big-endian total-size field `0x000644d1` in the first header.
+
+This explains the earlier `gzip: trailing garbage ignored` warnings: the kernel field includes an appended DTB-like region after the gzip member. The earlier `file` output's reported gzip original-size value was misleading because the file ends with appended non-gzip data; do not interpret that value as the decompressed kernel size.
+
+Next, compare SHA-256 of the gzip-decompressed bytes and appended data separately, and enumerate FDT magic/header offsets in the appended region to determine whether the DTB portions are byte-identical. No flashing or booting performed.
