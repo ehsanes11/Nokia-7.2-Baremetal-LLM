@@ -448,3 +448,15 @@ The read-only phandle scan found that phandle `1` belongs to `/soc/interrupt-con
 - PPI type `1`, number `0`, flags `0x0f08`
 
 The first cell `1` denotes a PPI in the GIC binding; the second cell is the PPI number within that binding. Preserve the flags as raw `0x0f08` pending binding-specific interpretation. Do not treat these as Linux virtual IRQ numbers or program the GIC based on this summary alone. The parent relationship and tuple structure are now resolved; interrupt enable/configuration and timer behavior remain untested. No device state was modified.
+
+
+## GICv3 redistributor-region count — captured 2026-12-24
+
+The live GIC node reports:
+
+- `compatible = "arm,gic-v3"`
+- `status`: absent (under standard DT conventions, absence generally means enabled; confirm against the binding/consumer)
+- `#redistributor-regions = <1>`
+- `#interrupt-cells = <3>`
+
+The single redistributor-region declaration is consistent with the previously captured GIC `reg` property containing a distributor range and one redistributor range. The exact address/size interpretation should be retained from the raw `reg` cells and checked against the SoC bus cell widths; no GIC registers have been accessed or modified.
