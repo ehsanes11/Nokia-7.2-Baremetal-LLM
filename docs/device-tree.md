@@ -302,3 +302,26 @@ For the four pools with `alloc-ranges = <0 0 0 0xffffffff>`, the raw property is
 **Memory-map caution:** the dynamic pool sizes must not be subtracted from the RAM total as if their actual addresses were known, and they must not be overlaid with fixed regions without inspecting the live allocation results and bootloader/firmware reservations. No candidate free-RAM range is approved yet. A safe bare-metal memory map still requires determining the actual runtime placement of dynamic pools, kernel and initrd, page tables, firmware/secure-world memory, and bootloader handoff data.
 
 All observations were read-only. No memory contents, device-tree properties, partitions, or bootloader settings were modified.
+
+
+## Runtime memory information — captured 2026-12-24
+
+An unprivileged `adb shell cat /proc/iomem` query returned `Permission denied`. This is an Android access restriction; no conclusion about the underlying physical resource map can be drawn from the denial.
+
+The readable `/proc/meminfo` reported:
+
+| Metric | Runtime value |
+|---|---:|
+| `MemTotal` | 5,872,668 KiB (about 5.60 GiB) |
+| `MemFree` | 644,424 KiB (about 629.3 MiB) |
+| `MemAvailable` | 3,466,864 KiB (about 3.31 GiB) |
+| `CmaTotal` | 176,128 KiB (172 MiB) |
+| `CmaFree` | 132 KiB |
+| `SwapTotal` | 4,194,300 KiB |
+| `SwapFree` | 4,194,300 KiB |
+
+The live CMA total (172 MiB) is notably smaller than the `linux,cma` Device Tree pool's requested size (704 MiB). This mismatch must be investigated; do not assume the difference is free RAM or that the DT request was fully realized. Possible explanations include DT fixups/overrides, kernel command-line or boot-time CMA sizing, multiple memory regions/constraints, or the runtime reporting semantics. No explanation has yet been proven.
+
+`MemAvailable` is the Linux estimate of memory available to user-space without swapping, not a physically free range for a bare-metal payload. `MemFree` is likewise not a physical address map. The runtime figures cannot identify the locations of kernel, CMA, secure-world, firmware, or other reserved allocations.
+
+**Assessment:** Linux sees about 5.60 GiB of RAM. The physical resource map remains unknown because `/proc/iomem` is not readable to the unprivileged shell. No physical address range is approved for bare-metal use. Continue with read-only evidence gathering; do not attempt to reclaim or overwrite any reserved region.
