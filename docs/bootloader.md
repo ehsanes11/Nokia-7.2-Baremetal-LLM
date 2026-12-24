@@ -476,3 +476,14 @@ The four concatenated DTBs were split from the OTA kernel payload's appended reg
 - `ota_dtb_4.dtb`, 409,466 bytes, SHA-256 `8ddb76232368062476321f0d07228b5fce640252e08935cc7cdae29196885b57`
 
 These are four distinct DTB blobs. Their board/model/compatible properties have not yet been decoded. They are static analysis artifacts only.
+
+
+## DTB compatible-string triage — 2026-12-24
+
+A strings scan of the four extracted DTBs found:
+- DTB 1 (410,833 bytes): compatible strings include `qcom,sdm636-mtp`, `qcom,sdm636`, `qcom,mtp`.
+- DTB 2 (410,340 bytes): same SDM636/MTP compatible family.
+- DTB 3 (409,014 bytes): compatible strings include `qcom,sdm660-mtp`, `qcom,sdm660`, `qcom,mtp`.
+- DTB 4 (409,466 bytes): same SDM660/MTP compatible family.
+
+This confirms the concatenated DTB collection includes two SDM636-labelled variants and two SDM660-labelled variants. The strings output alone does not identify board revisions, PMIC combinations, or which DTB the bootloader selects. Do not infer that the SDM636-labelled DTBs are active on this SDM660 device. Next step is decompile all four DTBs to DTS and inspect root `model`, `compatible`, Qualcomm `qcom,msm-id`, `qcom,board-id`, and PMIC ID properties, then compare those selectors against the live device-tree values previously recorded.
