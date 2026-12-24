@@ -364,3 +364,8 @@ A read-only query inspected each CPU node's `phandle` and `reg` properties. The 
 | `cpu@103` | `0x1a` | `0x103` | cluster1/core3 |
 
 The `cpu-map` core references previously read as phandles `0x13`–`0x16` for cluster0 and `0x17`–`0x1a` for cluster1. The mapping therefore confirms two clusters of four CPUs, with MPIDR affinity values `0x0`–`0x3` in cluster0 and `0x100`–`0x103` in cluster1. This records the Device Tree topology; it does not establish which cores are online at runtime or the exact firmware/PSCI startup sequence. All queries were read-only.
+
+
+## PSCI interface version — captured 2026-12-24
+
+The live Device Tree `/psci/compatible` property was read-only queried and returned `arm,psci-1.0`. The CPU nodes also advertise `enable-method = "psci"`. This confirms that the live DT describes PSCI 1.0 as the CPU power/enable interface. It does not by itself prove which PSCI functions the resident firmware implements or that a standalone payload can call them in its eventual execution context; the boot handoff and conduit still need verification. No device settings or partitions were modified.
