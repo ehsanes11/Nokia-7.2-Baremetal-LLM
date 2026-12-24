@@ -33,3 +33,16 @@ The raw phandle values directly read from the nodes are:
 **Correction:** the earlier phandle-resolution note assigned active phandles `0x1b5` and `0x1b6` to RX/CTS and TX in the opposite order. The direct `phandle` properties above establish the correct mapping: RX/CTS active is `0x1b6`, TX active is `0x1b5`, and RFR active is `0x1b7`. The UART's `pinctrl-1` references all three values, so the set of active groups is unchanged; only the RX/CTS versus TX mapping is corrected.
 
 The six nodes' lack of pin configuration properties means GPIO numbers, mux function, drive strength, and pulls remain unknown from this inspection. The parent controller's `#gpio-cells = <2>` describes the GPIO specifier width; it does not reveal which GPIOs these UART states select. Further inspection must trace the relevant Qualcomm pinctrl binding/source and any referenced configuration nodes. No pinmux configuration was changed.
+
+
+## UART pinctrl nested mux/config nodes discovered — captured 2026-12-24
+
+A broader read-only recursive listing of `/soc/pinctrl@03000000` corrected the previous conclusion that each UART pinctrl state contained only `name` and `phandle`. The six UART state directories each contain nested `mux` and `config` subnodes. Their property-file layout includes:
+
+- `mux/name`, `mux/pins`, and `mux/function`
+- `config/name`, `config/pins`, plus state-specific electrical properties
+- the state node's own `name` and `phandle`
+
+The recursive listing specifically confirmed these nested paths for the BLSP2 UART1 states. Examples visible in the output include `config/bias-disable`, `config/drive-strength`, `config/bias-no-pull`, and `config/bias-pull-up`; the exact property-to-state assignment and raw values must be read directly before interpretation. This explains why the earlier command, which checked only files directly under each state directory, found no generic pin properties.
+
+**Correction to prior section:** the state nodes are not limited to `name` and `phandle`; they contain nested mux/config nodes. The actual GPIO pin numbers, mux function strings, drive strengths, and bias settings remain undecoded because this listing reports paths, not property contents. No pinmux configuration was changed.
