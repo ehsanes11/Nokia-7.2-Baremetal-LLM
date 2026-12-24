@@ -547,3 +547,8 @@ The GCC node `/soc/clock-controller@100000/#reset-cells` returned raw bytes `00 
 ## UART reset dependencies — captured 2026-12-24
 
 The live UART node `/soc/uart@c1af000` has neither a `reset-names` nor a `resets` property. Therefore, this Device Tree node does not declare an explicit reset-controller dependency for the UART. This does not prove the UART block never requires reset sequencing: reset may be handled by firmware, a parent/driver sequence, or SoC-specific initialization. No reset operation was performed.
+
+
+## UART pinctrl state references — captured 2026-12-24
+
+The live UART node `/soc/uart@c1af000` reports NUL-separated `pinctrl-names` values `sleep` and `default`. Its `pinctrl-0` property contains three phandle cells: `0x1b2`, `0x1b3`, and `0x1b4`. The phandle targets and any `pinctrl-1` property have not yet been inspected. Because the state names and indexed pinctrl properties must be correlated by index, do not assume `pinctrl-0` is the active/default state or infer the UART pin assignments from these phandles alone. No pinmux configuration was changed.
