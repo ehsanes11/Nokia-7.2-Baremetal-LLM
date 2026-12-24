@@ -154,3 +154,20 @@ A read-only runtime inspection of `/sys/bus/platform/devices/c1af000.uart/power/
 Interpretation: the platform device is currently runtime-suspended, and the driver's `clock` sysfs attribute reports the driver's power state (0 = clock off, 1 = clock on), not a clock frequency. The candidate source initializes runtime PM with `auto`-style autosuspend and a 100 ms delay. This is consistent with the observed suspended state. It does not by itself prove whether the UART TTY is open, whether shutdown selected pinctrl `sleep`, or whether the `obs` path selected it during runtime PM. The empty proc-driver output provides no additional open/close evidence.
 
 The device-tree output confirms `qcom,inject-rx-on-wakeup` is a zero-length boolean property (present/true by DT boolean convention), and `qcom,rx-char-to-inject` is `0xfd`; the candidate driver maps these into wakeup-injection platform data. Whether the wakeup path is actually active requires checking the driver's `wakeup_irq` resolution and runtime state. No sysfs writes or device-state changes were made.
+
+
+## UART wakeup / binding follow-up (2026-12-24)
+
+The next read-only runtime capture showed:
+- `c1af000.uart/power/runtime_status`: `suspended` (consistent with earlier capture).
+- `power/wakeup` and `power/wakeup_count` produced no output; this does not establish a wakeup-enabled state (the paths may be absent or unreadable because the command suppressed errors).
+- `/sys/class/tty/ttyHS0` resolves to `/sys/devices/soc/c1af000.uart/tty/ttyHS0`; its device driver resolves to `/sys/bus/platform/drivers/msm_serial_hs`.
+- The driver directory contains a symlink for `c1af000.uart`, confirming it is bound.
+- Searching `/proc/1/fd` found no `ttyHS` descriptor, but this checks PID 1 only and does not establish whether any other process has the TTY open.
+- `/proc/tty/driver/msm_serial_hs` produced no output; no open/close conclusion can be drawn.
+- `/sys/class/tty/console/active` produced no output; no active TTY console is listed by this interface.
+- The `wakeup_sources` dump contains no clearly named `c1af000.uart` or `ttyHS0` entry. Absence of a named row is not proof that no UART wakeup mechanism exists.
+
+Candidate driver source further clarifies that `pdata->obs` is set from the DT boolean `qcom,msm-obs` (source around lines 2943-2946). The live UART node listing does not contain `qcom,msm-obs`. If the candidate source exactly matches the running driver, `obs` would therefore be false, and runtime PM's explicit pinctrl state changes in `msm_hs_pm_suspend()` / `msm_hs_pm_resume()` would not execute because those calls are guarded by `if (msm_uport->obs)`. In that case, the observed `sleep` state is more consistent with the driver's port-close/unconfigure path or an initial/default state selection elsewhere, rather than runtime suspend itself. This remains conditional because exact source-to-running-kernel identity is unverified.
+
+The live DT does contain the zero-length boolean `qcom,inject-rx-on-wakeup` and `qcom,rx-char-to-inject = 0xfd`. These configure RX-character injection in the candidate driver, but do not by themselves prove a working wakeup IRQ: the driver's probe resolves a resource named `wakeup_irq`, and the actual runtime IRQ/wakeup path has not been independently verified. No writes or device-state changes were made.
