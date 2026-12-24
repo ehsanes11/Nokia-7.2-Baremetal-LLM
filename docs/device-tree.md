@@ -137,3 +137,20 @@ Relevant behavior in this source:
 This explains a plausible reason for the observed `current state: sleep`: the TTY port may not currently be opened, or it may have been shut down after use. The debugfs state alone does not distinguish those cases. It is not sufficient to conclude that the UART is broken or that the default pinmux cannot work. Source-derived details above are candidate-driver behavior, not confirmed behavior of the currently running 4.4.205-black_caps kernel until its exact source/build provenance is matched.
 
 The same candidate source initializes `uport->fifosize = 64` and a default `uport->uartclk = 7,372,800` Hz; these are source defaults, not runtime readings. The TTY sysfs reads for IRQ, uartclk, iomem base, register shift, FIFO size, and type were denied, so runtime values remain unknown.
+
+
+## UART runtime PM observation (2026-12-24)
+
+A read-only runtime inspection of `/sys/bus/platform/devices/c1af000.uart/power/` returned:
+- `control=auto`
+- `runtime_status=suspended`
+- `autosuspend_delay_ms=100`
+- `runtime_active_time=0`
+- `runtime_suspended_time=3445250`
+- `runtime_usage` produced no visible value
+- `/sys/bus/platform/devices/c1af000.uart/clock` returned `0`
+- `/proc/tty/driver/msm_serial_hs` produced no visible output
+
+Interpretation: the platform device is currently runtime-suspended, and the driver's `clock` sysfs attribute reports the driver's power state (0 = clock off, 1 = clock on), not a clock frequency. The candidate source initializes runtime PM with `auto`-style autosuspend and a 100 ms delay. This is consistent with the observed suspended state. It does not by itself prove whether the UART TTY is open, whether shutdown selected pinctrl `sleep`, or whether the `obs` path selected it during runtime PM. The empty proc-driver output provides no additional open/close evidence.
+
+The device-tree output confirms `qcom,inject-rx-on-wakeup` is a zero-length boolean property (present/true by DT boolean convention), and `qcom,rx-char-to-inject` is `0xfd`; the candidate driver maps these into wakeup-injection platform data. Whether the wakeup path is actually active requires checking the driver's `wakeup_irq` resolution and runtime state. No sysfs writes or device-state changes were made.
