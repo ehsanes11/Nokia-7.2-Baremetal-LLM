@@ -144,3 +144,29 @@ The repository also contains `arch/arm64/configs/vendor/sdm660_defconfig`; it is
 4. Compare the running kernel's module set and symbol/version metadata with the candidate source build, where accessible.
 
 **Assessment:** kernel source candidate = high relevance; exact binary/source identity = unverified. Do not build a replacement image or attempt to boot/flash this source based on the version-string match alone. No device writes have been performed.
+
+
+## Running-kernel configuration evidence — captured 2026-12-24
+
+The handset exposes a readable `/proc/config.gz`. Read-only ADB queries returned:
+
+```text
+Linux localhost 4.4.205-black_caps+ #1 SMP PREEMPT Sun Sep 1 17:56:27 IST 2024 aarch64
+Linux version 4.4.205-black_caps+ (nobody@android-build) (gcc version 4.9.x 20150123 (prerelease) (GCC)) #1 SMP PREEMPT Sun Sep 1 17:56:27 IST 2024
+```
+
+Selected values extracted directly from the running kernel's `/proc/config.gz`:
+
+```text
+CONFIG_ARM64=y
+CONFIG_LOCALVERSION="-black_caps"
+CONFIG_ARCH_QCOM=y
+CONFIG_ARCH_SDM660=y
+CONFIG_NR_CPUS=8
+```
+
+This is substantially stronger evidence than matching only `uname -r`: the live kernel configuration confirms ARM64, the `-black_caps` local version, Qualcomm architecture support, and SDM660 support. Together with the public candidate repository's `SAT-perf_defconfig` (Linux/arm64 4.4.205, `CONFIG_LOCALVERSION="-black_caps"`, `CONFIG_ARCH_SDM660=y`), this makes that repository a **very strong source candidate**.
+
+Still, this does not cryptographically or uniquely prove that the exact public repository commit generated the installed kernel. The live kernel reports GCC 4.9.x, and the build timestamp is 2024-09-01 17:56:27 IST. The candidate source's exact commit, build tree, patches, defconfig, and toolchain must still be matched against the ROM build artifacts or manifests.
+
+**Updated assessment:** kernel family/configuration match = very strong; exact source commit and build provenance = unverified. All checks above were read-only; no phone partitions or settings were modified.
