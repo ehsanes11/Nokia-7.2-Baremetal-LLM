@@ -496,3 +496,8 @@ Decompiled root properties show:
 - DTB 3 and DTB 4: `qcom,sdm660-mtp`, `qcom,msm-id = <0x13d 0x00>`, board ID `<0x08 0x00>`, and the same three PMIC tuples.
 
 The live device's previously decoded `qcom,msm-id` was `<317 0>` (decimal), which is `<0x13d 0>` in hexadecimal. Its live board ID was `<8 0>`, and its PMIC tuples match the values above. Therefore DTB 3 and DTB 4 match all three observed Qualcomm selector properties; DTB 1 and DTB 2 do not match the live MSM ID. This narrows the matching candidates to DTB 3 and DTB 4, but does not establish which one the bootloader selects. Their full DTS contents must be diffed to identify differences and check whether one is a variant for another hardware revision. No DTB has been flashed or applied to the device.
+
+
+## DTB 3 versus DTB 4 decompiled comparison — 2026-12-24
+
+The user ran `diff -u ota_dtb_3.dts ota_dtb_4.dts`; the diff file contains zero lines. Thus the two DTBs produce identical DTS text under the installed `dtc` decompiler. Their original binary sizes and SHA-256 hashes differ, so byte identity is not established. The next check is to recompile both decompiled DTS files into normalized DTB outputs and compare those normalized hashes/sizes. This can indicate whether the difference is only in binary serialization/padding, while still not proving which blob the bootloader selected.
