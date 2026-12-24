@@ -187,3 +187,49 @@ The eight CPU nodes are consistent with the live kernel configuration `CONFIG_NR
 The GIC address and node name identify a likely interrupt-controller block, but its compatible string, register ranges, interrupt-cell format, and interrupt routing have not yet been decoded. Likewise, UART and timer node names alone do not identify which instances are enabled, usable as a console, or suitable for bare-metal bring-up.
 
 **Next read-only inspection:** decode `cpu-map`, CPU-node properties, GIC properties, UART compatible/status/reg properties, and timer compatible/status/reg/interrupts properties. Do not write to device-tree sysfs, bootloader variables, or partitions.
+
+
+## Live CPU, GIC, UART, and timer properties — captured 2026-12-24
+
+Read-only property bytes from the running Device Tree establish the following:
+
+### CPU nodes and enable method
+
+All eight CPU nodes report `compatible = "arm,armv8"` and `enable-method = "psci"`. Their 64-bit `reg` values are:
+
+- `cpu@0` through `cpu@3`: MPIDR values `0x0`, `0x1`, `0x2`, `0x3`.
+- `cpu@100` through `cpu@103`: MPIDR values `0x100`, `0x101`, `0x102`, `0x103`.
+
+The live DT contains `/cpus/cpu-map/cluster0` and `cluster1`, which is consistent with a two-cluster topology. The captured command listed these directories but did not inspect their child symlinks/properties, so the exact mapping of MPIDR groups to cluster0/cluster1 is not yet directly recorded. CPU startup is described by the DT as PSCI-based; a bare-metal implementation must establish the actual PSCI/firmware handoff contract before attempting secondary-core startup.
+
+### Interrupt controller
+
+The node `/soc/interrupt-controller@17a00000` reports:
+
+- `compatible = "arm,gic-v3"`
+- `reg` raw cells: `17 a0 00 00 00 01 00 00 17 b0 00 00 00 10 00 00`
+- `interrupts` raw cells: `00 00 00 01 00 00 00 09 00 00 00 04`
+
+This confirms that the live DT describes a GICv3-compatible interrupt controller. The `reg` property contains two address/size pairs under the parent bus's address/size-cell conventions; preserve the raw values until the parent `#address-cells` / `#size-cells` and any ranges translation are checked. The `interrupts` property must be interpreted using its interrupt-parent's `#interrupt-cells` and binding; do not infer a complete interrupt routing configuration from these bytes alone.
+
+### UART nodes
+
+The four `uart@` nodes report `compatible = "qcom,msm-hsuart-v14"`. Their statuses are:
+
+| Node | DT status |
+|---|---|
+| `uart@c16f000` | `disabled` |
+| `uart@c170000` | `disabled` |
+| `uart@c1af000` | `ok` |
+| `uart@c1b0000` | `disabled` |
+
+Thus `uart@c1af000` is the only one of these four explicitly enabled by the live DT. This does **not** yet prove it is physically routed to an accessible connector or configured as the Android/Linux console. The separately discovered `serial@` nodes have not had their properties inspected. UART clock, pinmux, baud-rate, and access requirements remain unknown.
+
+### Timers
+
+- `/soc/timer` reports `compatible = "arm,armv8-timer"` and has an `interrupts` property containing four interrupt specifier tuples. This is the architectural ARMv8 timer node.
+- `/soc/timer@17920000` reports `compatible = "arm,armv7-timer-mem"` and `reg` bytes `17 92 00 00 00 00 10 00`. Its status and interrupt properties were not present in the captured output.
+
+The architectural timer is a relevant candidate for timekeeping, but a bare-metal port still needs to confirm access at the intended exception level, timer frequency/counter behavior, interrupt routing, and required system-register setup. Do not assume the memory-mapped timer is interchangeable with the architectural timer.
+
+**Current hardware discovery assessment:** CPU nodes/MPIDRs, PSCI enable-method, GICv3 compatibility, one DT-enabled Qualcomm HS UART, and the ARMv8 architectural timer have been observed. Exact cluster membership, usable physical UART route, GIC register translation/routing, timer operational details, and boot-time CPU/exception-level state remain unverified. All observations were read-only; no handset partitions or settings were changed.
