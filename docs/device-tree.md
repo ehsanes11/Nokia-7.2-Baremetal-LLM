@@ -207,3 +207,17 @@ The latest live-DT read gives:
 - The attempted search for a `phandle` file whose bytes equal `000001b1` produced no match. This is unresolved; possible explanations include the property being represented differently/hidden in this sysfs view, a search-script issue, or a live-DT inconsistency. Do not map `0x1b1` to the GIC or another controller yet.
 
 Important correction: the earlier assumption that the UART's three interrupt-names correspond to three independently decoded interrupt specifiers is not supported by this byte-level capture. A 12-byte `interrupts` property is only three cells, so the parent controller's `#interrupt-cells` and actual phandle target must be identified before interpreting it. The parent value `0x1b1` also differs from the previously noted root interrupt-parent phandle `0x1`; these are distinct properties and should not be conflated. No IRQ number or GIC INTID is assigned at this stage. No writes or device-state changes were performed.
+
+
+## UART interrupt-parent resolution: live DT capture (2026-12-24)
+
+The follow-up byte-level capture resolves an important inconsistency:
+- Root `interrupt-parent`: `00 00 00 01` = phandle `0x1`.
+- GIC node `/soc/interrupt-controller@17a00000` has `phandle=0x1`, `compatible=arm,gic-v3`, and `#interrupt-cells=3`.
+- UART node `/soc/uart@c1af000` has `phandle=0x1b1` and `#interrupt-cells=1`.
+- The same UART node's `interrupt-parent` property is `0x1b1`, i.e. it points to its own phandle, not the GIC phandle `0x1`.
+- UART `interrupts` is exactly three 32-bit cells: `<0 1 2>` (12 bytes).
+
+This is a self-referential `interrupt-parent` in the live exported DT. It is not valid to reinterpret `<0 1 2>` as GIC specifiers: the GIC requires three cells per interrupt, while this UART node advertises one cell, and the parent phandle resolves back to the UART node itself. The capture therefore reveals a DT structural anomaly or an unusual vendor-specific representation that needs independent validation against the original DTB and the running driver's IRQ mapping. The driver source's three `interrupt-names` (`core_irq`, `bam_irq`, `wakeup_irq`) do not by themselves prove that these three cells are three IRQ specifiers; with a one-cell parent they would normally be three one-cell specifiers, but the self-parent issue prevents assigning a valid controller/domain.
+
+No IRQ number, GIC INTID, or Linux virtual IRQ is assigned here. No device writes or state changes were performed. Next validation should compare the raw live DTB node with the exact booted DTB (if recoverable) and inspect the kernel's IRQ domain / platform resource mapping; do not initialize or program the GIC based on this unresolved property.
