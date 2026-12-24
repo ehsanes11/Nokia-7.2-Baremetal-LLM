@@ -487,3 +487,12 @@ A strings scan of the four extracted DTBs found:
 - DTB 4 (409,466 bytes): same SDM660/MTP compatible family.
 
 This confirms the concatenated DTB collection includes two SDM636-labelled variants and two SDM660-labelled variants. The strings output alone does not identify board revisions, PMIC combinations, or which DTB the bootloader selects. Do not infer that the SDM636-labelled DTBs are active on this SDM660 device. Next step is decompile all four DTBs to DTS and inspect root `model`, `compatible`, Qualcomm `qcom,msm-id`, `qcom,board-id`, and PMIC ID properties, then compare those selectors against the live device-tree values previously recorded.
+
+
+## DTB selector match against live device — 2026-12-24
+
+Decompiled root properties show:
+- DTB 1 and DTB 2: `qcom,sdm636-mtp`, `qcom,msm-id = <0x159 0x00>`, board ID `<0x08 0x00>`, and PMIC tuple list matching the common three tuples recorded from the live device.
+- DTB 3 and DTB 4: `qcom,sdm660-mtp`, `qcom,msm-id = <0x13d 0x00>`, board ID `<0x08 0x00>`, and the same three PMIC tuples.
+
+The live device's previously decoded `qcom,msm-id` was `<317 0>` (decimal), which is `<0x13d 0>` in hexadecimal. Its live board ID was `<8 0>`, and its PMIC tuples match the values above. Therefore DTB 3 and DTB 4 match all three observed Qualcomm selector properties; DTB 1 and DTB 2 do not match the live MSM ID. This narrows the matching candidates to DTB 3 and DTB 4, but does not establish which one the bootloader selects. Their full DTS contents must be diffed to identify differences and check whether one is a variant for another hardware revision. No DTB has been flashed or applied to the device.
