@@ -512,3 +512,12 @@ Its `clocks` property contains raw big-endian cells:
 ```
 
 This appears to encode two clock references to provider phandle `0xa1`, with provider-specific clock specifiers `0x37` and `0x2e`, corresponding in order to `core_clk` and `iface_clk`. The provider node and its `#clock-cells` binding must be inspected before assigning clock IDs or frequencies. No clock was enabled, disabled, or reconfigured.
+
+
+## UART clock-provider phandle resolved — captured 2026-12-24
+
+The UART clock references use provider phandle `0xa1`. A read-only scan of Device Tree `phandle` properties resolved this to:
+
+`/soc/clock-controller@100000`
+
+The provider is identified by its node path only at this stage. Its compatible string, `#clock-cells`, register ranges, and the meaning/frequency of clock IDs `0x37` and `0x2e` remain to be inspected. No clock configuration was changed.
