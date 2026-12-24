@@ -1,6 +1,6 @@
 # Nokia 7.2 Bare-Metal LLM Port
 
-Research project to evaluate whether the `baremetal.llm` Rust inference kernel can be ported to the Nokia 7.2 (community codename lead: `DDV` / `Daredevil`).
+Research project to evaluate whether the `baremetal.llm` Rust inference kernel can be ported to the Nokia 7.2 (community codename lead: `DDV_sprout`).
 
 > **Status: reconnaissance only.** No Nokia 7.2 port is claimed to work. The upstream project's bare-metal phone target is the Xiaomi POCO F3 (`alioth`); this repository tracks the separate investigation required for Nokia 7.2.
 
