@@ -429,3 +429,15 @@ The extracted kernel payloads from both boot images were identified by macOS `fi
 - Magisk-patched kernel: gzip, max compression, reported uncompressed size modulo 2^32 = 6,386,785 bytes; gzip header flags/time fields are zero and OS byte 0xff.
 
 The differing gzip header bytes and differing compressed-payload SHA-256 values do not by themselves prove different uncompressed kernel contents. Next step is validate each gzip stream with `gzip -t`, decompress to separate local files, and compare uncompressed SHA-256 and embedded build strings. No image has been flashed or booted.
+
+
+## Decompressed kernel comparison and embedded build identity — 2026-12-24
+
+The user ran `gzip -t` and `gzip -dc` on both extracted kernel payloads. macOS gzip emitted `trailing garbage ignored` for both files, but decompression completed and produced:
+- OTA uncompressed kernel SHA-256: `c1637d0a3f6e82b00f682403e8844735cce766018561ff0ed7e0ed81d0052d0a`
+- Magisk-patched uncompressed kernel SHA-256: `0552f81289ffea4fc11bc06526ea65a76a7ca29a81c910c0fcdac8d341d3caae`
+
+The uncompressed hashes differ, so the decompressed kernel byte streams are not identical. Both contain the same embedded build string:
+`Linux version 4.4.153-perf+ (jenkins@sz-ubuntu-104) (gcc version 4.9.x 20150123 (prerelease) (GCC) ) #1 SMP PREEMPT Sat Dec 14 15:56:33 CST 2019`.
+
+This differs from the currently running device kernel reported as `4.4.205-black_caps+` built 2024-09-01. Therefore, neither image is established as the active boot image for the current LineageOS installation. The gzip trailing-garbage warning remains to be investigated; it may indicate appended data after the gzip stream, so exact decompressed payload boundaries and trailing bytes must be examined before further comparison. No flashing or booting was performed.
