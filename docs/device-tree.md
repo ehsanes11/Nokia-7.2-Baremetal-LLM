@@ -232,3 +232,16 @@ Latest live capture:
 - Crucially, the UART node also contains `interrupt-map` (64 bytes), `interrupt-map-mask` (4 bytes), `#address-cells` (4 bytes), and `#interrupt-cells` (4 bytes). This means the node may be acting as an interrupt nexus with an `interrupt-map`; the self-referential `interrupt-parent` must NOT be declared a malformed DT structure based only on the phandle equality. The map may translate child interrupt specifiers to a parent interrupt controller. The previous note calling this a DT structural anomaly is therefore premature and is superseded by this correction.
 
 Next required evidence: decode `interrupt-map`, `interrupt-map-mask`, and `#address-cells` as big-endian cells, then identify each map entry's parent phandle and the parent's `#interrupt-cells`. The FDT blob exists but remains unread/unhashed due permission denial; test whether privileged access is available without changing device state. No device writes or state changes were performed.
+
+
+## UART interrupt-map raw decode (2026-12-24)
+
+Observed from the live DT:
+- UART `#address-cells=0`, `#interrupt-cells=1`.
+- `interrupt-map-mask=0xffffffff`.
+- `interrupt-map` is 64 bytes / 16 big-endian 32-bit cells:
+  `<0 1 0 0x71 0 1 1 0 0 0 0xef 0 2 0xe1 0x11 0>`.
+- UART compatible is `qcom,msm-hsuart-v14`; interrupt names remain `core_irq`, `bam_irq`, `wakeup_irq`.
+- Root shell is uid 2000; `su -c id` confirms uid 0. Root can read `/sys/firmware/fdt`; SHA-256 is `81742cc4a90ce129dc6365f4195ee8e2899ec50425aee3322e9c3467c962b53e`.
+
+Interpretation is not yet finalized. The map likely contains three entries, but the entry boundaries depend on the referenced parent nodes' `#address-cells` and `#interrupt-cells`. The next step is to resolve candidate parent phandles (notably 1 and 2) and inspect the relevant cell-count properties before assigning IRQ meanings. Do not yet label the mapping as GIC INTIDs or Linux IRQ numbers.
