@@ -170,3 +170,20 @@ This is substantially stronger evidence than matching only `uname -r`: the live 
 Still, this does not cryptographically or uniquely prove that the exact public repository commit generated the installed kernel. The live kernel reports GCC 4.9.x, and the build timestamp is 2024-09-01 17:56:27 IST. The candidate source's exact commit, build tree, patches, defconfig, and toolchain must still be matched against the ROM build artifacts or manifests.
 
 **Updated assessment:** kernel family/configuration match = very strong; exact source commit and build provenance = unverified. All checks above were read-only; no phone partitions or settings were modified.
+
+
+## Live CPU topology, GIC, UART, and timer node discovery — captured 2026-12-24
+
+A read-only directory scan of `/sys/firmware/devicetree/base` found:
+
+- CPU nodes: `cpu@0`, `cpu@1`, `cpu@2`, `cpu@3`, `cpu@100`, `cpu@101`, `cpu@102`, and `cpu@103`.
+- A `cpu-map` directory exists under `/cpus`.
+- The GIC/interrupt-controller node is under the SoC: `/soc/interrupt-controller@17a00000`. There is no root-level `/interrupt-controller` directory; this is not an error in the live DT.
+- UART-like nodes discovered under `/soc`: `uart@c170000`, `uart@c16f000`, `uart@c1b0000`, `uart@c1af000`, plus `serial@0c170000` and `serial@0c1b0000`.
+- Timer-like nodes discovered under `/soc`: `timer` and `timer@17920000`.
+
+The eight CPU nodes are consistent with the live kernel configuration `CONFIG_NR_CPUS=8`. The node naming suggests a possible two-cluster arrangement, but this must not be treated as confirmed until `cpu-map`, each CPU node's `reg`, and related properties are inspected.
+
+The GIC address and node name identify a likely interrupt-controller block, but its compatible string, register ranges, interrupt-cell format, and interrupt routing have not yet been decoded. Likewise, UART and timer node names alone do not identify which instances are enabled, usable as a console, or suitable for bare-metal bring-up.
+
+**Next read-only inspection:** decode `cpu-map`, CPU-node properties, GIC properties, UART compatible/status/reg properties, and timer compatible/status/reg/interrupts properties. Do not write to device-tree sysfs, bootloader variables, or partitions.
