@@ -407,3 +407,8 @@ The live `/soc/#address-cells` and `/soc/#size-cells` properties were read with 
 - `/soc/#size-cells = <1>`
 
 This confirms that each `reg` tuple under `/soc` is one 32-bit address cell followed by one 32-bit size cell. Therefore the PS_HOLD node's two tuples decode as address `0x010AC000`, size `0x4`; and address `0x01FD3000`, size `0x4`. This is a structural interpretation only; no register was accessed or written.
+
+
+## ARM architectural timer clock frequency — captured 2026-12-24
+
+The live Device Tree node `/soc/timer/clock-frequency` returned bytes `01 24 f8 00`. Interpreted as one big-endian 32-bit cell, this is `0x0124F800` = **19,197,952 Hz** (approximately 19.2 MHz). This is the Device Tree clock-frequency value for the `arm,armv8-timer` node. It is a useful platform timing reference, but a bare-metal implementation should still verify the architectural counter frequency through the appropriate system register in its own execution context before configuring timer intervals. No timer registers were written and no device state was modified.
