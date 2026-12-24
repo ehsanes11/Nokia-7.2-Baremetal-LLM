@@ -346,3 +346,21 @@ It also reconfirmed the four UART statuses:
 This reproduces the earlier live-DT observations. In particular, the `0xc170000` address appearing in the legacy OTA/Magisk boot-image early-console command line corresponds to a UART node disabled in the currently running live DT, while `0xc1af000` is the only enabled `qcom,msm-hsuart-v14` node among these four. This remains a discrepancy to investigate, not proof of a broken console: the inspected boot images are not established as the active LineageOS boot image, and bootloader fixups/overlays or separate serial aliases may affect the actual console path.
 
 The root compatible strings continue to identify an SDM636 MTP profile, while the separately decoded live `qcom,msm-id = <317 0>` matches SDM660. The root strings alone must not override the stronger silicon selector evidence. No device-tree property or handset partition was modified.
+
+
+## CPU cluster phandle-to-MPIDR mapping — captured 2026-12-24
+
+A read-only query inspected each CPU node's `phandle` and `reg` properties. The command used `od -tx4`, whose displayed 32-bit words are byte-swapped relative to Device Tree big-endian cell interpretation on this host. Decoding the raw property bytes as big-endian cells gives:
+
+| CPU node | Phandle | `reg` / MPIDR | CPU-map membership |
+|---|---:|---:|---|
+| `cpu@0` | `0x13` | `0x0` | cluster0/core0 |
+| `cpu@1` | `0x14` | `0x1` | cluster0/core1 |
+| `cpu@2` | `0x15` | `0x2` | cluster0/core2 |
+| `cpu@3` | `0x16` | `0x3` | cluster0/core3 |
+| `cpu@100` | `0x17` | `0x100` | cluster1/core0 |
+| `cpu@101` | `0x18` | `0x101` | cluster1/core1 |
+| `cpu@102` | `0x19` | `0x102` | cluster1/core2 |
+| `cpu@103` | `0x1a` | `0x103` | cluster1/core3 |
+
+The `cpu-map` core references previously read as phandles `0x13`–`0x16` for cluster0 and `0x17`–`0x1a` for cluster1. The mapping therefore confirms two clusters of four CPUs, with MPIDR affinity values `0x0`–`0x3` in cluster0 and `0x100`–`0x103` in cluster1. This records the Device Tree topology; it does not establish which cores are online at runtime or the exact firmware/PSCI startup sequence. All queries were read-only.
