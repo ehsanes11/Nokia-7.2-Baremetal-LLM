@@ -521,3 +521,14 @@ The UART clock references use provider phandle `0xa1`. A read-only scan of Devic
 `/soc/clock-controller@100000`
 
 The provider is identified by its node path only at this stage. Its compatible string, `#clock-cells`, register ranges, and the meaning/frequency of clock IDs `0x37` and `0x2e` remain to be inspected. No clock configuration was changed.
+
+
+## SDM660 GCC clock-controller properties — captured 2026-12-24
+
+The UART clock provider node `/soc/clock-controller@100000` reports:
+
+- `compatible`: `qcom,gcc-sdm660` and `syscon`
+- `#clock-cells = <1>`
+- `reg`: raw bytes `00 10 00 00 00 09 40 00`
+
+Using the confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>`, the register range decodes to base `0x00100000`, size `0x00094000` (0x94000 bytes). The provider takes one clock specifier cell per clock reference. Thus the UART's two clock references are IDs `0x37` and `0x2e` at this GCC provider, in the order named `core_clk` and `iface_clk`. Their actual frequencies and enable/control register semantics still require matching SDM660 GCC binding/driver source inspection. No GCC MMIO registers or clock controls were accessed or modified.
