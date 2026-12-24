@@ -110,3 +110,14 @@ Both `/proc/consoles` and `/sys/class/tty/console/active` produced empty output.
 The UART device's `uevent` confirms driver `msm_serial_hs`, OF path `/soc/uart@c1af000`, and compatible `qcom,msm-hsuart-v14`. Its sysfs `clock` attribute reads `0`; do not interpret this as the UART clock frequency without the driver's attribute definition. The TTY sysfs directory exposes read-only UART attributes including `irq`, `uartclk`, `iomem_base`, `iomem_reg_shift`, `type`, and `xmit_fifo_size`; their values have not yet been collected.
 
 Conclusion: UART driver binding and TTY registration are confirmed; kernel-console use is not shown; actual active pin function remains unresolved. No pinmux, clock, UART, or hardware register was changed.
+
+
+## Pinctrl active-state clarification and UART sysfs permissions — captured 2026-12-24
+
+The pinctrl handle dump resolves the earlier apparent discrepancy. For device `c1af000.uart`, debugfs explicitly reports `current state: sleep`. Its registered `default` state maps GPIO16–GPIO19 to function `blsp_uart5` (function ID 49), while its registered `sleep` state maps the same pins to `gpio` (function ID 1). Therefore the earlier `pinmux-pins` output showing `function gpio` is consistent with the UART device currently selecting its sleep state; it is not evidence that the Device Tree default mux is wrong.
+
+The handle dump also confirms that both states and their pin configuration maps are registered for the UART device. It does not establish why the driver currently selects `sleep` (for example, whether the port is runtime-suspended, not opened, or managed by another driver power-state path); that requires driver/runtime-PM inspection.
+
+The following TTY sysfs reads were attempted but denied by Android permissions: `irq`, `uartclk`, `iomem_base`, `iomem_reg_shift`, `xmit_fifo_size`, and `type`. These values remain unknown; do not infer them from the device-tree resources. The command output did not expose a value for any of these fields.
+
+Current assessment: UART device/driver registration and both pinctrl states are confirmed. Current selected pinctrl state is `sleep`, so GPIO16–GPIO19 are currently in GPIO mux mode according to the handle map. The `default` state is defined and maps them to `blsp_uart5`, but has not been observed as selected in this capture. Kernel console remains unconfirmed because `/proc/consoles` and `/sys/class/tty/console/active` were empty. No device state was changed.
