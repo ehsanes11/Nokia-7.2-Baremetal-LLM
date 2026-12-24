@@ -426,3 +426,8 @@ The live `/soc/timer/interrupts` property returned 48 bytes, which group into fo
 ```
 
 These are the raw Device Tree interrupt specifiers. Their semantic meaning must not be inferred until the timer node's `interrupt-parent`, the referenced interrupt controller's `#interrupt-cells`, and the binding-specific cell definitions are confirmed. Preserve the raw tuples as captured; do not treat the second cell values as Linux IRQ numbers or directly program the GIC from them. No interrupt registers were accessed or modified.
+
+
+## Timer interrupt-parent inheritance and GIC cell count — captured 2026-12-24
+
+The timer node has no local `interrupt-parent` property. The GIC node `/soc/interrupt-controller@17a00000` reports `#interrupt-cells = <3>` (raw bytes `00 00 00 03`). The timer's 48-byte `interrupts` property therefore parses structurally as four 3-cell specifiers, but the effective interrupt parent must be resolved through the Device Tree ancestor hierarchy (likely an inherited parent property on `/soc` or the root). Do not assign GIC semantics to the tuples until that inherited parent is confirmed and the Qualcomm/ARM GIC binding's flags are interpreted. No device state was changed.
