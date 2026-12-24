@@ -127,3 +127,62 @@ All checks recorded here are read-only. No partition has been flashed, erased, f
 Do not run `fastboot flash`, `fastboot erase`, `fastboot format`, `fastboot set_active`, or boot an unvalidated image. Before any experimental boot, establish a device-specific recovery path and verify the exact boot image format, kernel configuration, device tree, boot chain, and partition compatibility.
 
 The next investigation should remain read-only: identify the boot image format and collect device-tree/kernel information through supported Android interfaces or trusted device-specific sources. Do not assume that an unlocked bootloader alone makes a bare-metal payload bootable.
+
+
+## Boot block-device metadata and boot properties — 2026-12-24
+
+Read-only command:
+
+```sh
+ls -l /dev/block/mmcblk0p13
+ls -l /dev/block/mmcblk0p14
+getprop | grep -iE "boot|slot|vbmeta|avb"
+```
+
+The block-device nodes were reported as:
+
+| Device | Type / major:minor | Permissions |
+|---|---|---|
+| `/dev/block/mmcblk0p13` | block, 179:13 | `brw-------` |
+| `/dev/block/mmcblk0p14` | block, 179:14 | `brw-------` |
+
+The root-only mode (`0600`) explains why an unprivileged Android shell cannot read these raw block devices. No attempt was made to bypass permissions or read their contents.
+
+Relevant non-unique boot properties observed:
+
+| Property | Result |
+|---|---|
+| `ro.boot.avb_version` | `1.3` |
+| `ro.boot.baseband` | `msm` |
+| `ro.boot.boardid` | `1` |
+| `ro.boot.bootdevice` | `c0c4000.sdhci` |
+| `ro.boot.bootreason` | `bootloader` |
+| `ro.boot.console` | `ttyMSM0` |
+| `ro.boot.dtbo_idx` | `0` |
+| `ro.boot.flash.locked` | `0` |
+| `ro.boot.hardware` | `qcom` |
+| `ro.boot.slot_suffix` | `_b` |
+| `ro.boot.verifiedbootstate` | `orange` |
+| `ro.bootimage.build.date` | `Wed Jun 3 03:32:03 CST 2020` |
+| `ro.bootimage.build.date.utc` | `1591126323` |
+| `ro.bootimage.build.fingerprint` | Nokia Daredevil Android 10-era fingerprint |
+| `ro.bootloader` | `unknown` |
+| `ro.bootmode` | `unknown` |
+| `ro.product.ab_ota_partitions` | `boot,dtbo,system,vbmeta,vendor` |
+| `ro.boot.selinux` | `permissive` |
+
+Security note: `ro.boot.selinux=permissive` indicates the boot property reports SELinux permissive mode. This is a security concern for a device intended for development or network-connected experiments. It is not evidence by itself of the exact runtime enforcement state for every process; confirm with `getenforce` in a separate read-only check. Do not weaken security further.
+
+The boot-image fingerprint/date is from 2020 and identifies an Android 10-era boot image build, while the installed system is a later custom LineageOS build. This is a useful provenance clue, not proof of the exact currently loaded boot image binary or its format.
+
+The console property `ttyMSM0` is a kernel console naming clue. It does not prove that the UART pins are physically exposed or accessible on the handset.
+
+**Privacy:** the raw property dump also contained device-unique serial identifiers. They are intentionally excluded from this repository and should not be posted publicly.
+
+## Safety and next steps
+
+All checks recorded here are read-only. No partition has been flashed, erased, formatted, or modified as part of this reconnaissance.
+
+Do not run `fastboot flash`, `fastboot erase`, `fastboot format`, `fastboot set_active`, or boot an unvalidated image. Before any experimental boot, establish a device-specific recovery path and verify the exact boot image format, kernel configuration, device tree, boot chain, and partition compatibility.
+
+The next investigation should remain read-only: verify runtime SELinux mode with `getenforce`, and identify boot image format using trusted, non-destructive sources or a host-side copy obtained through an explicitly authorized and safe method. Do not assume that an unlocked bootloader alone makes a bare-metal payload bootable.
