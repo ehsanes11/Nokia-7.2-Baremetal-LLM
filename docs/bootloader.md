@@ -420,3 +420,12 @@ Compared the OTA-extracted `ota_boot_inspection/boot.img` with local `magisk_pat
 | Reported DT size field | 1 | 1 |
 
 Both images have the same reported boot command line and page size, but both kernel and ramdisk payload hashes differ. This means the Magisk-patched image is not a simple ramdisk-only modification of this extracted OTA boot image. Its source boot image is not established. Do not flash or boot either image based on this comparison. Next investigation: inspect embedded kernel version/build strings from the two kernel payloads and compare ramdisk contents offline.
+
+
+## Kernel compression identification — 2026-12-24
+
+The extracted kernel payloads from both boot images were identified by macOS `file` as gzip-compressed data:
+- OTA kernel: gzip, max compression, reported uncompressed size modulo 2^32 = 6,386,785 bytes; gzip header flags/time fields are zero and OS byte 0x03.
+- Magisk-patched kernel: gzip, max compression, reported uncompressed size modulo 2^32 = 6,386,785 bytes; gzip header flags/time fields are zero and OS byte 0xff.
+
+The differing gzip header bytes and differing compressed-payload SHA-256 values do not by themselves prove different uncompressed kernel contents. Next step is validate each gzip stream with `gzip -t`, decompress to separate local files, and compare uncompressed SHA-256 and embedded build strings. No image has been flashed or booted.
