@@ -245,3 +245,11 @@ Observed from the live DT:
 - Root shell is uid 2000; `su -c id` confirms uid 0. Root can read `/sys/firmware/fdt`; SHA-256 is `81742cc4a90ce129dc6365f4195ee8e2899ec50425aee3322e9c3467c962b53e`.
 
 Interpretation is not yet finalized. The map likely contains three entries, but the entry boundaries depend on the referenced parent nodes' `#address-cells` and `#interrupt-cells`. The next step is to resolve candidate parent phandles (notably 1 and 2) and inspect the relevant cell-count properties before assigning IRQ meanings. Do not yet label the mapping as GIC INTIDs or Linux IRQ numbers.
+
+
+## UART interrupt-map follow-up: phandle locations (2026-12-24)
+
+- The GIC phandle `0x1` resolves to `/sys/firmware/devicetree/base/soc/interrupt-controller@17a00000` (not a root-level `/interrupt-controller@17a00000`). The earlier command used the wrong path for GIC cell-count and compatible reads, so those reads failed; GIC `#address-cells`, `#interrupt-cells`, and `compatible` remain to be read from the correct `/soc/...` path.
+- A separate node `/soc/qcom,limit_info-0` has phandle `0x2`. This does not establish it as an interrupt controller; its role must be checked before interpreting any map entry.
+- The prior `od -tu4` output is host-endian and therefore not suitable for interpreting big-endian Device Tree cells. Use `od -An -v -tx1` or decode each 4-byte big-endian cell explicitly.
+- FDT remains 411640 bytes with SHA-256 `81742cc4a90ce129dc6365f4195ee8e2899ec50425aee3322e9c3467c962b53e`.
