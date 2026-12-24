@@ -186,3 +186,26 @@ All checks recorded here are read-only. No partition has been flashed, erased, f
 Do not run `fastboot flash`, `fastboot erase`, `fastboot format`, `fastboot set_active`, or boot an unvalidated image. Before any experimental boot, establish a device-specific recovery path and verify the exact boot image format, kernel configuration, device tree, boot chain, and partition compatibility.
 
 The next investigation should remain read-only: verify runtime SELinux mode with `getenforce`, and identify boot image format using trusted, non-destructive sources or a host-side copy obtained through an explicitly authorized and safe method. Do not assume that an unlocked bootloader alone makes a bare-metal payload bootable.
+
+
+## SELinux status and Android security patch — 2026-12-24
+
+Read-only commands:
+
+```sh
+getenforce
+getprop ro.build.version.security_patch
+```
+
+Observed results:
+
+| Query | Result |
+|---|---|
+| `getenforce` | `Couldn't get enforcing status: Permission denied` |
+| `ro.build.version.security_patch` | `2024-08-05` |
+
+The runtime SELinux enforcement state remains **unverified**. The earlier `ro.boot.selinux=permissive` property is a boot-reported property, but the direct `getenforce` query was denied, so do not state that the active runtime state has been confirmed.
+
+The Android security patch property reports 2024-08-05. This is the patch level advertised by the installed system, not an independent audit of all vendor firmware or bootloader components.
+
+No security settings were changed. Do not attempt to bypass the permission restriction or disable SELinux.
