@@ -465,3 +465,14 @@ The gzip stream and appended region were hashed separately for both boot images:
 Four concatenated DTB candidates were found at offsets 0, 410,833, 821,173, and 1,230,187, with header totalsizes 410,833; 410,340; 409,014; and 409,466 bytes respectively. The four sizes sum to 1,639,653 bytes, exactly the appended-region length. This indicates the appended region consists of four concatenated DTBs, and it is byte-identical in both images. The kernels differ, while the appended DTB collection is identical.
 
 This is useful evidence that the Magisk-patched image shares the same appended DTB collection as the OTA image, but it does not establish the Magisk image's exact source or that either image matches the currently running LineageOS boot image. No flashing or booting was performed.
+
+
+## Individual DTB extraction — 2026-12-24
+
+The four concatenated DTBs were split from the OTA kernel payload's appended region and saved locally:
+- `ota_dtb_1.dtb`, 410,833 bytes, SHA-256 `7af7a1212dbca473aaff689a9cc054775cdee51d11046e72b0b866ce60a17718`
+- `ota_dtb_2.dtb`, 410,340 bytes, SHA-256 `62e613579bceb93db697dd9dfd06388680e99c55b3426a9bfb1584f8b8f8522a`
+- `ota_dtb_3.dtb`, 409,014 bytes, SHA-256 `98ec5c2fb3fe642450afc6f5bc02fe8a6a771ebdbec6ffab311285eea6c0fde5`
+- `ota_dtb_4.dtb`, 409,466 bytes, SHA-256 `8ddb76232368062476321f0d07228b5fce640252e08935cc7cdae29196885b57`
+
+These are four distinct DTB blobs. Their board/model/compatible properties have not yet been decoded. They are static analysis artifacts only.
