@@ -1,0 +1,33 @@
+# Build outputs
+target/
+build/
+dist/
+out/
+
+# Downloaded models and firmware
+models/
+firmware/
+*.img
+*.bin
+*.elf
+*.dtb
+*.dtbo
+*.ko
+
+# Local diagnostics (may contain serials/identifiers)
+logs/local/
+*.private.log
+fastboot-all.txt
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.keystore
+
+# Editor/OS
+.DS_Store
+.idea/
+.vscode/
