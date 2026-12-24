@@ -552,3 +552,8 @@ The live UART node `/soc/uart@c1af000` has neither a `reset-names` nor a `resets
 ## UART pinctrl state references — captured 2026-12-24
 
 The live UART node `/soc/uart@c1af000` reports NUL-separated `pinctrl-names` values `sleep` and `default`. Its `pinctrl-0` property contains three phandle cells: `0x1b2`, `0x1b3`, and `0x1b4`. The phandle targets and any `pinctrl-1` property have not yet been inspected. Because the state names and indexed pinctrl properties must be correlated by index, do not assume `pinctrl-0` is the active/default state or infer the UART pin assignments from these phandles alone. No pinmux configuration was changed.
+
+
+## UART default pinctrl state references — captured 2026-12-24
+
+The UART `pinctrl-names` order is `sleep`, then `default`. Therefore, `pinctrl-0` is the sleep state and `pinctrl-1` is the default/active state. The default state references phandles `0x1b5`, `0x1b6`, and `0x1b7`; the sleep state references `0x1b2`, `0x1b3`, and `0x1b4`. The referenced nodes still need to be resolved to identify the actual GPIO pins and mux function. This corrects the earlier provisional note: `pinctrl-0` is not the default state on this node. No pinmux configuration was changed.
