@@ -69,3 +69,25 @@ The upstream bare-metal target is currently specific to Xiaomi POCO F3 (`alioth`
 - watchdog/reset behavior.
 
 Every feature must be marked as observed, implemented, tested, or unknown. Do not claim support based only on SoC similarity.
+
+
+## Live Device Tree platform discrepancy
+
+The live Device Tree exists at /sys/firmware/devicetree/base. The handset returned these string properties:
+
+- model: Qualcomm Technologies, Inc. SDM 636 PM660 + PM660L MTP
+- compatible: qcom,sdm636-mtp; qcom,sdm636; qcom,mtp
+
+Earlier, Android property ro.board.platform returned sdm660 and the GPU query reported Adreno 512. This is a material discrepancy. Do not choose an SoC target or kernel source until the live Qualcomm MSM ID, board ID, PMIC ID, and matching kernel/device-tree sources are checked. The MTP suffix in the DT model string does not prove the physical handset is an MTP board.
+
+The Device Tree string properties are NUL-terminated binary data, so direct terminal output may contain escaped or non-printable characters. Decode on the Mac with:
+
+```bash
+adb exec-out cat /sys/firmware/devicetree/base/model | hexdump -C
+adb exec-out cat /sys/firmware/devicetree/base/compatible | hexdump -C
+adb exec-out cat /sys/firmware/devicetree/base/qcom,msm-id | hexdump -C
+adb exec-out cat /sys/firmware/devicetree/base/qcom,board-id | hexdump -C
+adb exec-out cat /sys/firmware/devicetree/base/qcom,pmic-id | hexdump -C
+```
+
+The current Android release, system fingerprint, vendor fingerprint, and boot-image fingerprint outputs are also inconsistent across the captured sessions. Capture them together before selecting a firmware/kernel baseline. Do not infer the active firmware composition from a single property.
