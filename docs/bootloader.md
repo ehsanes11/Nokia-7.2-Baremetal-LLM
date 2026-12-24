@@ -289,3 +289,30 @@ The two ZIP archives have different whole-file hashes. Their payload contents ha
 The patched image's `file` output remains: Android bootimg, kernel offset `0x8000`, ramdisk offset `0x1000000`, page size 4096, command line containing `androidboot.console=ttyMSM0`, `earlycon=msm_serial_dm,0xc170000`, and `androidboot.hardware=qcom`.
 
 No files were flashed or installed on the handset.
+
+
+## OTA payload comparison and payload hash verification — 2026-12-24
+
+The user streamed `payload.bin` from each ZIP archive to SHA-256 without extracting it to disk. Both payloads produced the same digest:
+
+```text
+eb45a0953286a43524049873660910de10319ead30a1475b13d203ce6be8ee85
+```
+
+Therefore, the two ZIP archives contain byte-identical `payload.bin` content, even though their whole-archive SHA-256 digests differ.
+
+The Base64 `FILE_HASH` value in the first archive's `payload_properties.txt`:
+
+```text
+60WglTKGpDUkBJhzZgkQ3hAxnq0woUdbE9IDzmvo7oU=
+```
+
+decodes to the same SHA-256 digest:
+
+```text
+eb45a0953286a43524049873660910de10319ead30a1475b13d203ce6be8ee85
+```
+
+This confirms that the payload bytes match the digest declared by that payload properties file. It does **not** authenticate the OTA package or prove the package is official; an attacker who modifies a package can also modify its properties file. The unusual Android 9 build metadata and future patch/timestamp values remain unresolved provenance warnings.
+
+Next safe step: inspect the OTA payload manifest and partition list using a trusted host-side payload dumper/parser, preferably from a verified source. Do not apply the OTA, execute its scripts, or flash any extracted image. First identify whether it contains a boot partition image and determine the build identity associated with that partition.
