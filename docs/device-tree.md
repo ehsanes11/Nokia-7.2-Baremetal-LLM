@@ -121,3 +121,19 @@ The handle dump also confirms that both states and their pin configuration maps 
 The following TTY sysfs reads were attempted but denied by Android permissions: `irq`, `uartclk`, `iomem_base`, `iomem_reg_shift`, `xmit_fifo_size`, and `type`. These values remain unknown; do not infer them from the device-tree resources. The command output did not expose a value for any of these fields.
 
 Current assessment: UART device/driver registration and both pinctrl states are confirmed. Current selected pinctrl state is `sleep`, so GPIO16–GPIO19 are currently in GPIO mux mode according to the handle map. The `default` state is defined and maps them to `blsp_uart5`, but has not been observed as selected in this capture. Kernel console remains unconfirmed because `/proc/consoles` and `/sys/class/tty/console/active` were empty. No device state was changed.
+
+
+## UART HSUART driver source analysis (candidate kernel, not yet matched to running build)
+
+Inspected `drivers/tty/serial/msm_serial_hs.c` at candidate kernel revision `93d5001a0f1ec788dcfaaeca429e19b27fd67f2a` in `Nokia-SDM660/android_kernel_nokia_FIH-SDM660`. This source matches the live driver's platform name `msm_serial_hs`, DT compatible `qcom,msm-hsuart-v14`, and sysfs `clock` attribute, but exact source-to-running-kernel identity remains unproven.
+
+Relevant behavior in this source:
+- `msm_hs_get_pinctrl_configs()` obtains the pinctrl handle and looks up `default` and `sleep` states.
+- `msm_hs_config_uart_gpios()` selects `default`; it is called from `msm_hs_startup()` when the UART port is opened.
+- `msm_hs_unconfig_uart_gpios()` selects `sleep`; it is used on startup error unwind and during port shutdown (verify the exact shutdown tail in the source when needed).
+- Runtime PM initializes the port as suspended and uses a 100 ms autosuspend delay. Runtime suspend/resume manages clocks/resources. In this source, runtime PM selects pinctrl states only in the `obs` path.
+- The probe copies `pdata->obs` into `msm_uport->obs`; therefore whether runtime PM itself switches the pinmux depends on the board's `obs` platform-data setting.
+
+This explains a plausible reason for the observed `current state: sleep`: the TTY port may not currently be opened, or it may have been shut down after use. The debugfs state alone does not distinguish those cases. It is not sufficient to conclude that the UART is broken or that the default pinmux cannot work. Source-derived details above are candidate-driver behavior, not confirmed behavior of the currently running 4.4.205-black_caps kernel until its exact source/build provenance is matched.
+
+The same candidate source initializes `uport->fifosize = 64` and a default `uport->uartclk = 7,372,800` Hz; these are source defaults, not runtime readings. The TTY sysfs reads for IRQ, uartclk, iomem base, register shift, FIFO size, and type were denied, so runtime values remain unknown.
