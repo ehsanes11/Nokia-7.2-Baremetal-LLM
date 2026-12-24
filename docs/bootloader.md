@@ -209,3 +209,19 @@ The runtime SELinux enforcement state remains **unverified**. The earlier `ro.bo
 The Android security patch property reports 2024-08-05. This is the patch level advertised by the installed system, not an independent audit of all vendor firmware or bootloader components.
 
 No security settings were changed. Do not attempt to bypass the permission restriction or disable SELinux.
+
+
+## Host-side boot image analysis tools — 2026-12-24
+
+On the macOS host, the following tool lookups were run:
+
+```sh
+which magiskboot
+which unpack_bootimg
+which mkbootimg
+which avbtool
+```
+
+All four commands returned `not found`. Therefore none of these executable names is currently available through the host shell's `PATH`. This does not prove that no equivalent tools or scripts exist elsewhere on the Mac.
+
+No tools were installed and no device or partition was modified. The next safe route is to locate an authentic ROM package or boot image already available to the user, verify its provenance and checksum, then use trusted host-side parsers to inspect a copy. Do not obtain a boot image by reading the raw phone block device without an explicitly authorized, safe acquisition method.
