@@ -391,3 +391,14 @@ The reported boot image size of 67 MB is consistent with the previously observed
 The listing confirms that this OTA payload contains boot, dtbo, and vbmeta partition operations. It does not prove that the images are compatible with the currently installed LineageOS build. The OTA metadata still identifies an Android 9-era build and contains anomalous future-dated patch/timestamp fields; provenance remains unverified. The manifest signature length alone does not establish a trusted signing identity.
 
 The tool was used with `-l` only. No partition image was extracted, applied, or flashed, and the phone was not modified.
+
+
+## OTA boot partition extraction — 2026-12-24
+
+The user ran `payload-dumper-go` in selected-partition mode:
+
+```sh
+payload-dumper-go -p boot -o ota_boot_inspection DDV-1390-0-00WW-B01-update_enchanted.zip
+```
+
+The tool reported the `boot` partition (67 MB) extracted to 100% with no visible error. The actual output filename, exact byte size, and digest have not yet been confirmed. The extracted image is a host-side inspection artifact only; it has not been flashed or booted. The OTA provenance concerns remain unresolved, so this image must not be used as a device boot image.
