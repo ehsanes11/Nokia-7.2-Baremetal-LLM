@@ -171,3 +171,16 @@ The next read-only runtime capture showed:
 Candidate driver source further clarifies that `pdata->obs` is set from the DT boolean `qcom,msm-obs` (source around lines 2943-2946). The live UART node listing does not contain `qcom,msm-obs`. If the candidate source exactly matches the running driver, `obs` would therefore be false, and runtime PM's explicit pinctrl state changes in `msm_hs_pm_suspend()` / `msm_hs_pm_resume()` would not execute because those calls are guarded by `if (msm_uport->obs)`. In that case, the observed `sleep` state is more consistent with the driver's port-close/unconfigure path or an initial/default state selection elsewhere, rather than runtime suspend itself. This remains conditional because exact source-to-running-kernel identity is unverified.
 
 The live DT does contain the zero-length boolean `qcom,inject-rx-on-wakeup` and `qcom,rx-char-to-inject = 0xfd`. These configure RX-character injection in the candidate driver, but do not by themselves prove a working wakeup IRQ: the driver's probe resolves a resource named `wakeup_irq`, and the actual runtime IRQ/wakeup path has not been independently verified. No writes or device-state changes were made.
+
+
+## UART IRQ and sysfs capability check (2026-12-24)
+
+Latest read-only capture:
+- `c1af000.uart` remains bound to `msm_serial_hs`; its `modalias` is `of:NuartT<NULL>Cqcom,msm-hsuart-v14`, and its uevent identifies `/soc/uart@c1af000` with compatible `qcom,msm-hsuart-v14`.
+- The device's `power/` directory exposes runtime-PM controls/timers only; there is no `power/wakeup` or `power/wakeup_capable` file. This means the generic device-wakeup sysfs interface is not exposed for this device in this running kernel; it does not, by itself, prove that the driver's separate UART wakeup IRQ path is absent.
+- `cat /proc/interrupts | grep -iE 'uart|msm_hs|c1af|bam'` returned no matches. IRQ rows may use numeric or unrelated names, so this does not establish that no IRQ is allocated.
+- `/proc/tty/driver/msm_serial_hs` was denied with `Permission denied`; no conclusions about TTY open state or counters can be drawn.
+- The all-process fd scan returned no visible ttyHS0/c1af000 references, but access to other processes' `/proc/<pid>/fd` may be restricted and errors were suppressed; this is not proof that no process has the port open.
+- The pinctrl-handles grep returned no output; this may reflect debugfs permissions or path availability and does not supersede the earlier confirmed `sleep` state.
+
+No device settings or hardware state were changed. IRQ allocation/name, wakeup IRQ enablement, and exact runtime TTY ownership remain unverified.
