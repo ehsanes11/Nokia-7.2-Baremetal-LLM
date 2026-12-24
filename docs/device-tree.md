@@ -2,7 +2,7 @@
 
 ## Objective
 
-Find the exact device-tree (DT) and kernel source corresponding to this handset's model, SKU, and Android firmware. The codename `DDV` / `Daredevil` is a research lead, not sufficient proof by itself.
+Find the exact device-tree (DT) and kernel source corresponding to this handset's model, SKU, and Android firmware. The community device-tree repository `TeamWin/android_device_nokia_DDV_sprout` identifies Nokia 7.2 as `DDV_sprout`. Treat this as a source lead only; confirm the exact codename and SKU on the handset before using any device files.
 
 ## Required evidence
 
