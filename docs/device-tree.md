@@ -460,3 +460,21 @@ The live GIC node reports:
 - `#interrupt-cells = <3>`
 
 The single redistributor-region declaration is consistent with the previously captured GIC `reg` property containing a distributor range and one redistributor range. The exact address/size interpretation should be retained from the raw `reg` cells and checked against the SoC bus cell widths; no GIC registers have been accessed or modified.
+
+
+## GICv3 register ranges decoded using the confirmed /soc cell widths — captured 2026-12-24
+
+The live GIC `reg` bytes are:
+
+```text
+17 a0 00 00 00 01 00 00 17 b0 00 00 00 10 00 00
+```
+
+The previously confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>` mean this property must be decoded as two 32-bit address/size tuples (not as two 64-bit tuples):
+
+| Region | Base | Size |
+|---|---:|---:|
+| GIC Distributor | `0x17A00000` | `0x00010000` (64 KiB) |
+| GIC Redistributor | `0x17B00000` | `0x00100000` (1 MiB) |
+
+This is consistent with `#redistributor-regions = <1>`. **Correction to earlier wording in this document:** the GIC `reg` property is not two 64-bit address/size pairs; its parent bus cell widths require the two 32-bit tuples above. The previously recorded raw bytes remain unchanged. Do not access or write these MMIO ranges during reconnaissance; the decoded map is for documentation and later source/binding validation only.
