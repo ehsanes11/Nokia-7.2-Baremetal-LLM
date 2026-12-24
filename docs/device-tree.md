@@ -384,3 +384,16 @@ A read-only listing of `/sys/firmware/devicetree/base/psci` showed only `compati
 ## Restart-controller node discovery — captured 2026-12-24
 
 A read-only directory scan found a system restart node at `/soc/restart@10ac000`. Other matches included peripheral reset pinctrl states (touchscreen, UFS, audio-related) and the Qualcomm IMEM restart-reason node at `/soc/qcom,msm-imem@146bf000/restart_reason@65c`. These are not interchangeable: the `restart@10ac000` node is the primary candidate for SoC/system restart-controller description, while the IMEM node appears to store restart-reason information. The node names alone do not establish compatible binding, register range, reset behavior, or whether firmware/PSCI is preferred. Inspect the restart node's `compatible`, `reg`, `status`, and related properties before drawing conclusions. No reset was triggered and no device state was modified.
+
+
+## Qualcomm PS_HOLD restart-controller properties — captured 2026-12-24
+
+The live node `/soc/restart@10ac000` returned:
+
+- `compatible`: bytes decode to `qcom,pshold`.
+- `status`: property absent (no explicit status value was present).
+- `reg`: raw bytes `01 0a c0 00 00 00 04 01 fd 30 00 00 00 00 00 04`.
+
+The compatible string identifies the Qualcomm PS_HOLD restart-controller binding. The `reg` property contains two address/size pairs when interpreted as four big-endian 32-bit cells: address `0x010AC000`, size `0x4`; address `0x01FD3000`, size `0x4`. This interpretation assumes the parent `/soc` bus uses one address cell and one size cell; confirm its `#address-cells` and `#size-cells` before using these ranges in code. An absent `status` normally means the node is available under Device Tree conventions, but the effective binding and driver behavior still need source confirmation.
+
+This is strong evidence for a Qualcomm PS_HOLD-based system restart mechanism. Do not write to either register or experiment with reset from the live phone. A future bare-metal implementation must validate the exact SoC binding, register semantics, secure access requirements, and whether PSCI SYSTEM_RESET should be used instead. No reset was triggered and no hardware state was modified.
