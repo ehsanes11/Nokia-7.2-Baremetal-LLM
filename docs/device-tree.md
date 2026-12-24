@@ -478,3 +478,21 @@ The previously confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>
 | GIC Redistributor | `0x17B00000` | `0x00100000` (1 MiB) |
 
 This is consistent with `#redistributor-regions = <1>`. **Correction to earlier wording in this document:** the GIC `reg` property is not two 64-bit address/size pairs; its parent bus cell widths require the two 32-bit tuples above. The previously recorded raw bytes remain unchanged. Do not access or write these MMIO ranges during reconnaissance; the decoded map is for documentation and later source/binding validation only.
+
+
+## Enabled UART register ranges — captured 2026-12-24
+
+The live node `/soc/uart@c1af000/reg` returned raw bytes:
+
+```text
+0c 1a f0 00 00 00 02 00 0c 18 40 00 00 01 f0 00
+```
+
+Using the confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>`, this decodes as two 32-bit address/size tuples:
+
+| Tuple | Base | Size |
+|---|---:|---:|
+| 1 | `0x0C1AF000` | `0x200` (512 bytes) |
+| 2 | `0x0C184000` | `0x1F000` (124 KiB) |
+
+The first range matches the UART node unit address. The second is an additional resource described by the same node; its role must be identified from the Qualcomm UART binding and matching driver/source before use. Although this node is the only one of the four inspected `qcom,msm-hsuart-v14` nodes marked `status = "ok"`, that does not alone prove it is the active boot console or externally routed UART. No MMIO registers were accessed or modified.
