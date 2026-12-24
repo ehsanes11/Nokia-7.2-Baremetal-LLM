@@ -277,3 +277,28 @@ The following nodes were present but had no `reg` property in the captured outpu
 These may be dynamically allocated reserved-memory pools. Their `size`, `alignment`, `alloc-ranges`, and any other properties were not included in the previous command, so their final physical ranges and sizes remain unknown.
 
 **Safety conclusion:** do not use any fixed reserved range for bare-metal code or data. Also do not assume that all unlisted RAM is safe: the dynamic pools, bootloader/firmware handoff, secure-world use, kernel placement, and runtime allocations still need investigation. This is an observed live Linux DT memory description, not yet a standalone bare-metal memory map. All queries were read-only; no memory or partition contents were modified.
+
+
+## Dynamic reserved-memory pool sizes and allocation constraints — captured 2026-12-24
+
+The live root and `/reserved-memory` nodes both report `#address-cells = <2>` and `#size-cells = <2>`. The `ranges` property is present and empty, indicating identity translation for this reserved-memory bus.
+
+The following dynamic pool properties were decoded from big-endian 64-bit cells:
+
+| Pool | Requested size | Alignment | alloc-ranges |
+|---|---:|---:|---|
+| `adsp_region` | `0x00800000` (8 MiB) | `0x00400000` (4 MiB) | start `0x0`, size `0xFFFFFFFF` |
+| `linux,cma` | `0x2C000000` (704 MiB) | `0x00400000` (4 MiB) | start `0x0`, size `0xFFFFFFFF` |
+| `qseecom_region` | `0x01400000` (20 MiB) | `0x00400000` (4 MiB) | start `0x0`, size `0xFFFFFFFF` |
+| `secure_region` | `0x5C000000` (1,472 MiB) | `0x00400000` (4 MiB) | start `0x0`, size `0xFFFFFFFF` |
+| `venus_fw_region` | `0x00800000` (8 MiB) | `0x00400000` (4 MiB) | start `0x80000000`, size `0x20000000` (512 MiB) |
+
+The sum of the five requested pool sizes is `0x8A400000` bytes (2,212 MiB, approximately 2.16 GiB). This is a sum of DT pool requests, not proof that all five ranges are simultaneously allocated as fixed physical reservations. Their actual placement and runtime allocation state have not been inspected.
+
+All five nodes report `compatible = "shared-dma-pool"` and have a present zero-length `reusable` property. They do not show a `no-map` property in the captured output. The `reusable` flag means the OS may use/reclaim the pool under the shared-DMA-pool semantics; it does not mean the memory is available to an unrelated bare-metal payload while Linux or firmware owns the platform.
+
+For the four pools with `alloc-ranges = <0 0 0 0xffffffff>`, the raw property is a 4-cell tuple interpreted under the parent two-address-cell/two-size-cell convention as start address zero and size `0xFFFFFFFF`. Preserve this exact value; do not silently round it to 4 GiB. The Venus pool is explicitly constrained to the 512 MiB window beginning at `0x80000000`.
+
+**Memory-map caution:** the dynamic pool sizes must not be subtracted from the RAM total as if their actual addresses were known, and they must not be overlaid with fixed regions without inspecting the live allocation results and bootloader/firmware reservations. No candidate free-RAM range is approved yet. A safe bare-metal memory map still requires determining the actual runtime placement of dynamic pools, kernel and initrd, page tables, firmware/secure-world memory, and bootloader handoff data.
+
+All observations were read-only. No memory contents, device-tree properties, partitions, or bootloader settings were modified.
