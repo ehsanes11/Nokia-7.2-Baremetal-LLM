@@ -46,3 +46,34 @@ A broader read-only recursive listing of `/soc/pinctrl@03000000` corrected the p
 The recursive listing specifically confirmed these nested paths for the BLSP2 UART1 states. Examples visible in the output include `config/bias-disable`, `config/drive-strength`, `config/bias-no-pull`, and `config/bias-pull-up`; the exact property-to-state assignment and raw values must be read directly before interpretation. This explains why the earlier command, which checked only files directly under each state directory, found no generic pin properties.
 
 **Correction to prior section:** the state nodes are not limited to `name` and `phandle`; they contain nested mux/config nodes. The actual GPIO pin numbers, mux function strings, drive strengths, and bias settings remain undecoded because this listing reports paths, not property contents. No pinmux configuration was changed.
+
+
+## BLSP2 UART1 pin assignments decoded — captured 2026-12-24
+
+The live device-tree mux/config properties for all six BLSP2 UART1 pinctrl states were read from `/sys/firmware/devicetree/base/soc/pinctrl@03000000/blsp2_uart1`.
+
+### Default/active state
+
+| State group | GPIO pin(s) | Mux function | Config drive strength | Bias |
+|---|---|---|---:|---|
+| `blsp2_uart1_rxcts_active` | GPIO17, GPIO18 | `blsp_uart5` | 2 (DT cell; conventionally mA in this binding) | `bias-disable` |
+| `blsp2_uart1_tx_active` | GPIO16 | `blsp_uart5` | 2 (DT cell; conventionally mA in this binding) | `bias-disable` |
+| `blsp2_uart1_rfr_active` | GPIO19 | `blsp_uart5` | 2 (DT cell; conventionally mA in this binding) | `bias-disable` |
+
+The `mux/pins` and `config/pins` lists agree for each state. The `mux/function` string is `blsp_uart5` for all three active groups.
+
+### Sleep state
+
+| State group | GPIO pin(s) | Mux function | Config drive strength | Bias |
+|---|---|---|---:|---|
+| `blsp2_uart1_rxcts_sleep` | GPIO17, GPIO18 | `gpio` | 2 (DT cell) | `bias-no-pull` |
+| `blsp2_uart1_tx_sleep` | GPIO16 | `gpio` | 2 (DT cell) | `bias-pull-up` |
+| `blsp2_uart1_rfr_sleep` | GPIO19 | `gpio` | 2 (DT cell) | `bias-no-pull` |
+
+### Interpretation and limits
+
+- The enabled UART node at `0x0C1AF000` selects these active groups as its `default` pinctrl state and the corresponding GPIO-mode groups as its `sleep` state.
+- The four pins are therefore GPIO16–GPIO19, with GPIO16 assigned to TX, GPIO17/18 grouped as RX/CTS, and GPIO19 assigned to RFR (ready-for-receive). The grouping labels indicate the device-tree author's intended signal grouping; do not infer a connector pinout or external routing from this alone.
+- The raw drive-strength cell is `00 00 00 02` (integer 2). It is conventionally interpreted as 2 mA for Qualcomm TLMM pin configuration, but the exact binding/driver definition should be cross-checked before treating the unit as definitive.
+- `od -tu4` on NUL-terminated strings produced misleading host-endian integers; the string output (`gpio16`, `blsp_uart5`, etc.) is the meaningful representation. Empty bias properties are boolean DT flags, not missing values.
+- These findings describe the live device tree. They do not prove that these signals are routed to an accessible board connector or that this UART is the boot console. No pinmux state or hardware register was modified.
