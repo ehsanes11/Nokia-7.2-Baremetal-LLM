@@ -379,3 +379,8 @@ The live Device Tree `/psci/method` property returned bytes `73 6d 63 00`, which
 ## PSCI node contents — captured 2026-12-24
 
 A read-only listing of `/sys/firmware/devicetree/base/psci` showed only `compatible`, `method`, and `name`. No separate reset child/property was exposed in this node listing. This does not imply PSCI system-reset support is absent: PSCI function availability is part of the firmware interface and is not represented as one Device Tree file per function. Do not issue experimental SMC calls from the running OS. The platform's reset-controller/restart nodes and the firmware handoff contract remain to be inspected.
+
+
+## Restart-controller node discovery — captured 2026-12-24
+
+A read-only directory scan found a system restart node at `/soc/restart@10ac000`. Other matches included peripheral reset pinctrl states (touchscreen, UFS, audio-related) and the Qualcomm IMEM restart-reason node at `/soc/qcom,msm-imem@146bf000/restart_reason@65c`. These are not interchangeable: the `restart@10ac000` node is the primary candidate for SoC/system restart-controller description, while the IMEM node appears to store restart-reason information. The node names alone do not establish compatible binding, register range, reset behavior, or whether firmware/PSCI is preferred. Inspect the restart node's `compatible`, `reg`, `status`, and related properties before drawing conclusions. No reset was triggered and no device state was modified.
