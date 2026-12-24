@@ -532,3 +532,8 @@ The UART clock provider node `/soc/clock-controller@100000` reports:
 - `reg`: raw bytes `00 10 00 00 00 09 40 00`
 
 Using the confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>`, the register range decodes to base `0x00100000`, size `0x00094000` (0x94000 bytes). The provider takes one clock specifier cell per clock reference. Thus the UART's two clock references are IDs `0x37` and `0x2e` at this GCC provider, in the order named `core_clk` and `iface_clk`. Their actual frequencies and enable/control register semantics still require matching SDM660 GCC binding/driver source inspection. No GCC MMIO registers or clock controls were accessed or modified.
+
+
+## GCC clock-controller node inventory — captured 2026-12-24
+
+A read-only listing of `/soc/clock-controller@100000` showed only `#clock-cells`, `#reset-cells`, `compatible`, `name`, `phandle`, `reg`, and two supply references (`vdd_dig-supply`, `vdd_dig_ao-supply`). There are no child clock nodes or directly exposed per-clock frequency properties in this node. Consequently, the UART clock rates cannot be obtained from this directory listing; resolving IDs `0x37` and `0x2e` and their rates requires the matching SDM660 GCC clock binding/driver source and potentially parent clock configuration. No clocks or regulators were changed.
