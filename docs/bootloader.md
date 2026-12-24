@@ -75,6 +75,34 @@ Observed results:
 
 Fastboot reports `has-slot: yes` for boot, dtbo, and vbmeta. The active slot at the time of inspection was `b`.
 
+## Android boot-property and access observations — 2026-12-24
+
+The following read-only Android-side queries were executed:
+
+```sh
+getprop ro.boot.bootdevice
+getprop ro.boot.hardware
+getprop ro.boot.slot_suffix
+getprop ro.bootmode
+getprop ro.boot.verifiedbootstate
+cat /proc/cmdline
+cat /proc/bootconfig
+```
+
+Results:
+
+| Query | Result |
+|---|---|
+| `ro.boot.bootdevice` | `c0c4000.sdhci` |
+| `ro.boot.hardware` | `qcom` |
+| `ro.boot.slot_suffix` | `_b` |
+| `ro.bootmode` | `unknown` |
+| `ro.boot.verifiedbootstate` | `orange` |
+| `/proc/cmdline` | `Permission denied` |
+| `/proc/bootconfig` | Not accessible (file absent or access unavailable) |
+
+The `ro.boot.bootdevice` property identifies the boot-device controller path as reported by Android; it does not by itself prove the exact physical storage topology or bootloader sequence. The denial reading `/proc/cmdline` is a shell permission restriction, not evidence that the kernel command line is empty. The bootconfig result is inconclusive because the command suppressed errors and reported only that the content was unavailable.
+
 ## Safety and next steps
 
 All checks recorded here are read-only. No partition has been flashed, erased, formatted, or modified as part of this reconnaissance.
