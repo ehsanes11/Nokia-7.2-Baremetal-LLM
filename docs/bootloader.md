@@ -103,6 +103,23 @@ Results:
 
 The `ro.boot.bootdevice` property identifies the boot-device controller path as reported by Android; it does not by itself prove the exact physical storage topology or bootloader sequence. The denial reading `/proc/cmdline` is a shell permission restriction, not evidence that the kernel command line is empty. The bootconfig result is inconclusive because the command suppressed errors and reported only that the content was unavailable.
 
+## Boot partition block-device mappings — 2026-12-24
+
+Read-only command:
+
+```sh
+ls -l /dev/block/by-name/boot*
+```
+
+Observed symlinks:
+
+| Partition alias | Block device |
+|---|---|
+| `/dev/block/by-name/boot_a` | `/dev/block/mmcblk0p13` |
+| `/dev/block/by-name/boot_b` | `/dev/block/mmcblk0p14` |
+
+These results establish the Android-visible block-device aliases for the two boot slots. They do not establish the contents or exact image format of either partition. The active slot remains `b` according to the previously observed boot properties/Fastboot output. No raw partition data has been read or modified.
+
 ## Safety and next steps
 
 All checks recorded here are read-only. No partition has been flashed, erased, formatted, or modified as part of this reconnaissance.
