@@ -196,3 +196,14 @@ The latest runtime capture shows:
 - Candidate probe calls `msm_hs_unconfig_uart_gpios()` before registering the UART port, then initializes runtime PM. This is a concrete candidate-source explanation for the observed `sleep` pinctrl state when the port is not opened; it is stronger than attributing that state to runtime suspend.
 - `dmesg` UART grep returned only general wakeup/PM lines and SELinux audit denials; no UART probe/startup error line was captured. Absence of a matching line in this filtered tail is not proof no earlier log exists.
 - TTY attributes exist, but permissions restrict reads of several fields. No writes or device-state changes were performed.
+
+
+## UART interrupt-parent byte-level capture (2026-12-24)
+
+The latest live-DT read gives:
+- UART `interrupt-parent` bytes: `00 00 01 b1`, i.e. big-endian phandle `0x1b1`.
+- UART `interrupts` bytes: `00 00 00 00 00 00 00 01 00 00 00 02`, i.e. exactly three 32-bit big-endian cells `<0 1 2>` (12 bytes).
+- `interrupt-names` contains three strings: `core_irq`, `bam_irq`, `wakeup_irq`.
+- The attempted search for a `phandle` file whose bytes equal `000001b1` produced no match. This is unresolved; possible explanations include the property being represented differently/hidden in this sysfs view, a search-script issue, or a live-DT inconsistency. Do not map `0x1b1` to the GIC or another controller yet.
+
+Important correction: the earlier assumption that the UART's three interrupt-names correspond to three independently decoded interrupt specifiers is not supported by this byte-level capture. A 12-byte `interrupts` property is only three cells, so the parent controller's `#interrupt-cells` and actual phandle target must be identified before interpreting it. The parent value `0x1b1` also differs from the previously noted root interrupt-parent phandle `0x1`; these are distinct properties and should not be conflated. No IRQ number or GIC INTID is assigned at this stage. No writes or device-state changes were performed.
