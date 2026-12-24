@@ -350,3 +350,44 @@ References:
 - https://pkg.go.dev/github.com/ssut/payload-dumper-go
 
 Next host-only step: install via the Homebrew formula and run `payload-dumper-go -l` against the local OTA ZIP. This should be limited to listing the manifest at first; do not extract or apply the suspicious Android 9-era package before its provenance is resolved. The command reads only the local archive and does not interact with the phone.
+
+
+## OTA payload manifest partition listing — 2026-12-24
+
+The installed `payload-dumper-go` was invoked in list-only mode:
+
+```sh
+payload-dumper-go -l DDV-1390-0-00WW-B01-update_enchanted.zip
+```
+
+It successfully parsed payload version 2 and reported:
+- Manifest length: 115,311 bytes
+- Manifest signature length: 264 bytes
+
+Partitions found:
+
+| Partition | Reported image size |
+|---|---:|
+| xbl | 2.6 MB |
+| rpm | 225 kB |
+| tz | 2.0 MB |
+| hyp | 278 kB |
+| pmic | 41 kB |
+| modem | 115 MB |
+| abl | 274 kB |
+| boot | 67 MB |
+| cmnlib | 225 kB |
+| cmnlib64 | 274 kB |
+| system | 3.2 GB |
+| bluetooth | 569 kB |
+| vendor | 805 MB |
+| devcfg | 49 kB |
+| keymaster | 315 kB |
+| dtbo | 8.4 MB |
+| vbmeta | 4.1 kB |
+
+The reported boot image size of 67 MB is consistent with the previously observed 64 MiB boot partition capacity (64 MiB is approximately 67.1 decimal MB), subject to confirming the exact unrounded manifest size before any future write operation. The listed dtbo and vbmeta partitions also align with previously observed partition names, but their listed sizes must not be assumed to match slot capacities without exact size checks.
+
+The listing confirms that this OTA payload contains boot, dtbo, and vbmeta partition operations. It does not prove that the images are compatible with the currently installed LineageOS build. The OTA metadata still identifies an Android 9-era build and contains anomalous future-dated patch/timestamp fields; provenance remains unverified. The manifest signature length alone does not establish a trusted signing identity.
+
+The tool was used with `-l` only. No partition image was extracted, applied, or flashed, and the phone was not modified.
