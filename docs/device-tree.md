@@ -77,3 +77,21 @@ The `mux/pins` and `config/pins` lists agree for each state. The `mux/function` 
 - The raw drive-strength cell is `00 00 00 02` (integer 2). It is conventionally interpreted as 2 mA for Qualcomm TLMM pin configuration, but the exact binding/driver definition should be cross-checked before treating the unit as definitive.
 - `od -tu4` on NUL-terminated strings produced misleading host-endian integers; the string output (`gpio16`, `blsp_uart5`, etc.) is the meaningful representation. Empty bias properties are boolean DT flags, not missing values.
 - These findings describe the live device tree. They do not prove that these signals are routed to an accessible board connector or that this UART is the boot console. No pinmux state or hardware register was modified.
+
+
+## Runtime UART driver and TTY discovery — captured 2026-12-24
+
+Read-only runtime inspection confirms that the enabled Device Tree UART at `/soc/uart@c1af000` is instantiated as platform device `c1af000.uart` and bound to platform driver `msm_serial_hs`.
+
+Observed evidence:
+
+- `/sys/bus/platform/devices/c1af000.uart/driver` resolves to `.../drivers/msm_serial_hs`.
+- `/sys/class/tty/ttyHS0` resolves under `.../devices/soc/c1af000.uart/tty/ttyHS0`.
+- `/dev/ttyHS0` exists (major 242, minor 0; permissions `crw-rw----`, owner root, group `bluetooth`).
+- `/proc/tty/drivers` registers `msm_serial_hs` as `/dev/ttyHS` with major 242 and minors 0–3.
+- Runtime kernel config reports `CONFIG_SERIAL_MSM_HS=y`; `CONFIG_SERIAL_MSM` is not set.
+- `ro.boot.console` reports `ttyMSM0`, which does not match the observed `ttyHS0` naming. This discrepancy is unresolved; the property alone is not proof of the active kernel console.
+- `/sys/kernel/debug/pinctrl/` exposes the controller directory `3000000.pinctrl`, but the previous listing did not inspect its state files.
+- The attempted `/proc/tty/driver/msm_serial_hs` and `msm_serial` reads returned no visible content; no runtime counters were established.
+
+Conclusion: the UART platform device is bound to the high-speed MSM serial driver and exposes a TTY node. This proves driver/device registration, not physical connector routing, boot-console use, or safe external electrical access. No serial traffic was transmitted and no hardware state was changed.
