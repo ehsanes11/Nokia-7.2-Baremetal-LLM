@@ -557,3 +557,14 @@ The live UART node `/soc/uart@c1af000` reports NUL-separated `pinctrl-names` val
 ## UART default pinctrl state references — captured 2026-12-24
 
 The UART `pinctrl-names` order is `sleep`, then `default`. Therefore, `pinctrl-0` is the sleep state and `pinctrl-1` is the default/active state. The default state references phandles `0x1b5`, `0x1b6`, and `0x1b7`; the sleep state references `0x1b2`, `0x1b3`, and `0x1b4`. The referenced nodes still need to be resolved to identify the actual GPIO pins and mux function. This corrects the earlier provisional note: `pinctrl-0` is not the default state on this node. No pinmux configuration was changed.
+
+
+## UART active pinctrl phandles resolved — captured 2026-12-24
+
+The UART node's `pinctrl-1` (the second state, named `default`) references phandles `0x1b5`, `0x1b6`, and `0x1b7`. A read-only phandle scan resolved them to:
+
+- `/soc/pinctrl@03000000/blsp2_uart1/blsp2_uart1_rxcts_active`
+- `/soc/pinctrl@03000000/blsp2_uart1/blsp2_uart1_tx_active`
+- `/soc/pinctrl@03000000/blsp2_uart1/blsp2_uart1_rfr_active`
+
+This identifies the active pinctrl group as BLSP2 UART1 RX/CTS, TX, and RFR (ready-for-receive) states. The actual GPIO numbers, mux function, drive strength, pull configuration, and whether all three signals are routed to an accessible connector remain to be decoded from each state's `pins` and `function`/configuration properties. Do not assume a conventional two-wire TX/RX mapping: the active state explicitly includes flow-control signals. No pinmux state was changed.
