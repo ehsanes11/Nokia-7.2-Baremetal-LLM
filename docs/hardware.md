@@ -5,11 +5,11 @@
 | Item | Current value | Evidence/status |
 |---|---|---|
 | Product | Nokia 7.2 | User-reported handset; exact SKU unknown |
-| Device codename | `DDV` / `Daredevil` | Commonly reported by community sources; verify on handset |
+| Device codename | `DDV_sprout` | Listed by the TeamWin Nokia 7.2 device tree; verify on handset |
 | SoC | Qualcomm Snapdragon 660 (SDM660) | Expected for Nokia 7.2; verify |
 | CPU architecture | ARM64 | Expected from SoC; verify |
-| GPU | Qualcomm Adreno 512 | Expected from SoC; verify |
-| RAM | Unknown (variant-dependent) | Must measure; do not infer |
+| GPU | Qualcomm Adreno 509 | Listed by the TeamWin Nokia 7.2 device tree; verify on handset |
+| RAM | 4 GB listed by TeamWin device tree; handset variant still unverified | Measure on handset; do not infer from this table |
 | Android build | Unknown | Collect build fingerprint |
 | Bootloader state | User reports unlocked | Must verify with Fastboot |
 | Storage/partition layout | Unknown | Do not write or modify |
