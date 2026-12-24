@@ -453,3 +453,15 @@ A Python `zlib.decompressobj(31)` inspection found that each extracted kernel pa
 This explains the earlier `gzip: trailing garbage ignored` warnings: the kernel field includes an appended DTB-like region after the gzip member. The earlier `file` output's reported gzip original-size value was misleading because the file ends with appended non-gzip data; do not interpret that value as the decompressed kernel size.
 
 Next, compare SHA-256 of the gzip-decompressed bytes and appended data separately, and enumerate FDT magic/header offsets in the appended region to determine whether the DTB portions are byte-identical. No flashing or booting performed.
+
+
+## Kernel versus appended DTB comparison — 2026-12-24
+
+The gzip stream and appended region were hashed separately for both boot images:
+- OTA decompressed kernel SHA-256: `c1637d0a3f6e82b00f682403e8844735cce766018561ff0ed7e0ed81d0052d0a`
+- Magisk-patched decompressed kernel SHA-256: `0552f81289ffea4fc11bc06526ea65a76a7ca29a81c910c0fcdac8d341d3caae`
+- Both appended regions are 1,639,653 bytes and have identical SHA-256: `d331d85afb3b2fdb37370afef7411d8c68462416daf883218f4bdf72b2d437cd`.
+
+Four concatenated DTB candidates were found at offsets 0, 410,833, 821,173, and 1,230,187, with header totalsizes 410,833; 410,340; 409,014; and 409,466 bytes respectively. The four sizes sum to 1,639,653 bytes, exactly the appended-region length. This indicates the appended region consists of four concatenated DTBs, and it is byte-identical in both images. The kernels differ, while the appended DTB collection is identical.
+
+This is useful evidence that the Magisk-patched image shares the same appended DTB collection as the OTA image, but it does not establish the Magisk image's exact source or that either image matches the currently running LineageOS boot image. No flashing or booting was performed.
