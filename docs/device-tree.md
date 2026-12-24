@@ -436,3 +436,15 @@ The timer node has no local `interrupt-parent` property. The GIC node `/soc/inte
 ## Root-level interrupt-parent property — captured 2026-12-24
 
 A read-only query found `/interrupt-parent = <1>` (raw bytes `00 00 00 01`). The `/soc` node has no local `interrupt-parent`. Therefore, the timer node inherits the root-level interrupt-parent phandle unless an intervening node overrides it. The node corresponding to phandle `1` still needs to be identified before treating the timer interrupt tuples as GIC specifiers. The GIC reports three interrupt cells, which is structurally consistent with the captured 3-cell tuples but does not alone prove that phandle 1 identifies this GIC. No device state was modified.
+
+
+## Timer interrupt parent resolved to GICv3 — captured 2026-12-24
+
+The read-only phandle scan found that phandle `1` belongs to `/soc/interrupt-controller@17a00000`. Since the root has `interrupt-parent = <1>`, `/soc` has no override, and the timer has no local override, the ARMv8 timer inherits this GICv3 node as its interrupt parent. The GIC has `#interrupt-cells = <3>`. The timer's four specifiers can therefore be interpreted using the standard GIC three-cell format as:
+
+- PPI type `1`, number `1`, flags `0x0f08`
+- PPI type `1`, number `2`, flags `0x0f08`
+- PPI type `1`, number `3`, flags `0x0f08`
+- PPI type `1`, number `0`, flags `0x0f08`
+
+The first cell `1` denotes a PPI in the GIC binding; the second cell is the PPI number within that binding. Preserve the flags as raw `0x0f08` pending binding-specific interpretation. Do not treat these as Linux virtual IRQ numbers or program the GIC based on this summary alone. The parent relationship and tuple structure are now resolved; interrupt enable/configuration and timer behavior remain untested. No device state was modified.
