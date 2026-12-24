@@ -221,3 +221,14 @@ The follow-up byte-level capture resolves an important inconsistency:
 This is a self-referential `interrupt-parent` in the live exported DT. It is not valid to reinterpret `<0 1 2>` as GIC specifiers: the GIC requires three cells per interrupt, while this UART node advertises one cell, and the parent phandle resolves back to the UART node itself. The capture therefore reveals a DT structural anomaly or an unusual vendor-specific representation that needs independent validation against the original DTB and the running driver's IRQ mapping. The driver source's three `interrupt-names` (`core_irq`, `bam_irq`, `wakeup_irq`) do not by themselves prove that these three cells are three IRQ specifiers; with a one-cell parent they would normally be three one-cell specifiers, but the self-parent issue prevents assigning a valid controller/domain.
 
 No IRQ number, GIC INTID, or Linux virtual IRQ is assigned here. No device writes or state changes were performed. Next validation should compare the raw live DTB node with the exact booted DTB (if recoverable) and inspect the kernel's IRQ domain / platform resource mapping; do not initialize or program the GIC based on this unresolved property.
+
+
+## UART DTB availability and interrupt nexus correction (2026-12-24)
+
+Latest live capture:
+- `/sys/firmware/fdt` exists, mode `0400`, size `411640` bytes. `sha256sum` from the executed shell returned `Permission denied`; raw FDT hash has not been obtained.
+- `/proc/device-tree` is a symlink to `/sys/firmware/devicetree/base`.
+- UART node still reports `phandle=0x1b1`, `interrupt-parent=0x1b1`, and `interrupts` bytes decode to `<0 1 2>`.
+- Crucially, the UART node also contains `interrupt-map` (64 bytes), `interrupt-map-mask` (4 bytes), `#address-cells` (4 bytes), and `#interrupt-cells` (4 bytes). This means the node may be acting as an interrupt nexus with an `interrupt-map`; the self-referential `interrupt-parent` must NOT be declared a malformed DT structure based only on the phandle equality. The map may translate child interrupt specifiers to a parent interrupt controller. The previous note calling this a DT structural anomaly is therefore premature and is superseded by this correction.
+
+Next required evidence: decode `interrupt-map`, `interrupt-map-mask`, and `#address-cells` as big-endian cells, then identify each map entry's parent phandle and the parent's `#interrupt-cells`. The FDT blob exists but remains unread/unhashed due permission denial; test whether privileged access is available without changing device state. No device writes or state changes were performed.
