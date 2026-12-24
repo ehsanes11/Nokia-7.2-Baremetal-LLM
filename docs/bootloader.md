@@ -316,3 +316,19 @@ eb45a0953286a43524049873660910de10319ead30a1475b13d203ce6be8ee85
 This confirms that the payload bytes match the digest declared by that payload properties file. It does **not** authenticate the OTA package or prove the package is official; an attacker who modifies a package can also modify its properties file. The unusual Android 9 build metadata and future patch/timestamp values remain unresolved provenance warnings.
 
 Next safe step: inspect the OTA payload manifest and partition list using a trusted host-side payload dumper/parser, preferably from a verified source. Do not apply the OTA, execute its scripts, or flash any extracted image. First identify whether it contains a boot partition image and determine the build identity associated with that partition.
+
+
+## Host Python availability and OTA payload parser selection — 2026-12-24
+
+The macOS host reports Python `3.10.9` and pip `22.3.1` from the Anaconda installation. No Python package has been installed for this task.
+
+For OTA payload inspection, the candidate selected for evaluation is `ssut/payload-dumper-go`. Its upstream README documents:
+- listing partition names from a payload (`-l`);
+- selecting specific partitions (`-p`);
+- reading a raw `payload.bin` or original OTA ZIP;
+- verification of operation data, source images, and final image SHA-256;
+- a macOS Homebrew installation path (`brew install payload-dumper-go`).
+
+This tool is preferred over installing an unverified Python script into the user's Anaconda base environment. The upstream project documents an `xz` dependency. Before installation, inspect the local Homebrew formula and dependency status. Install only on macOS, preferably via Homebrew, and use the tool initially only to list payload partitions. Do not extract images until the manifest has been reviewed and sufficient disk space confirmed.
+
+Upstream documentation: https://github.com/ssut/payload-dumper-go
