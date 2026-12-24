@@ -537,3 +537,8 @@ Using the confirmed `/soc/#address-cells = <1>` and `/soc/#size-cells = <1>`, th
 ## GCC clock-controller node inventory — captured 2026-12-24
 
 A read-only listing of `/soc/clock-controller@100000` showed only `#clock-cells`, `#reset-cells`, `compatible`, `name`, `phandle`, `reg`, and two supply references (`vdd_dig-supply`, `vdd_dig_ao-supply`). There are no child clock nodes or directly exposed per-clock frequency properties in this node. Consequently, the UART clock rates cannot be obtained from this directory listing; resolving IDs `0x37` and `0x2e` and their rates requires the matching SDM660 GCC clock binding/driver source and potentially parent clock configuration. No clocks or regulators were changed.
+
+
+## SDM660 GCC reset-controller cell width — captured 2026-12-24
+
+The GCC node `/soc/clock-controller@100000/#reset-cells` returned raw bytes `00 00 00 01`, confirming `#reset-cells = <1>`. Reset consumers therefore provide one provider-specific reset ID cell per reset reference. This does not identify any particular UART reset ID; inspect the UART node's `resets` and `reset-names` properties and resolve their provider before documenting one. No reset was asserted or changed.
