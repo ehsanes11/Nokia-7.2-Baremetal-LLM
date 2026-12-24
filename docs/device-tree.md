@@ -412,3 +412,17 @@ This confirms that each `reg` tuple under `/soc` is one 32-bit address cell foll
 ## ARM architectural timer clock frequency — captured 2026-12-24
 
 The live Device Tree node `/soc/timer/clock-frequency` returned bytes `01 24 f8 00`. Interpreted as one big-endian 32-bit cell, this is `0x0124F800` = **19,197,952 Hz** (approximately 19.2 MHz). This is the Device Tree clock-frequency value for the `arm,armv8-timer` node. It is a useful platform timing reference, but a bare-metal implementation should still verify the architectural counter frequency through the appropriate system register in its own execution context before configuring timer intervals. No timer registers were written and no device state was modified.
+
+
+## ARM architectural timer interrupt specifiers — captured 2026-12-24
+
+The live `/soc/timer/interrupts` property returned 48 bytes, which group into four 3-cell big-endian tuples:
+
+```text
+<1 1 0x0f08>
+<1 2 0x0f08>
+<1 3 0x0f08>
+<1 0 0x0f08>
+```
+
+These are the raw Device Tree interrupt specifiers. Their semantic meaning must not be inferred until the timer node's `interrupt-parent`, the referenced interrupt controller's `#interrupt-cells`, and the binding-specific cell definitions are confirmed. Preserve the raw tuples as captured; do not treat the second cell values as Linux IRQ numbers or directly program the GIC from them. No interrupt registers were accessed or modified.
