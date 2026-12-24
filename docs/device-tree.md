@@ -95,3 +95,18 @@ Observed evidence:
 - The attempted `/proc/tty/driver/msm_serial_hs` and `msm_serial` reads returned no visible content; no runtime counters were established.
 
 Conclusion: the UART platform device is bound to the high-speed MSM serial driver and exposes a TTY node. This proves driver/device registration, not physical connector routing, boot-console use, or safe external electrical access. No serial traffic was transmitted and no hardware state was changed.
+
+
+## Runtime pinctrl ownership and kernel-console status — captured 2026-12-24
+
+The pinctrl debugfs output for `/sys/kernel/debug/pinctrl/3000000.pinctrl` shows GPIO16, GPIO17, GPIO18, and GPIO19 with mux owner `c1af000.uart`. Each line currently reports `function gpio group gpioN` and GPIO owner `UNCLAIMED`.
+
+This establishes that the UART platform device owns the mux requests for GPIO16–GPIO19, but the debugfs function text is `gpio`, not the `blsp_uart5` function specified in the live Device Tree `default` state. This is a material discrepancy. It may reflect the currently selected pinctrl state or the way this kernel's pinctrl debugfs reports the Qualcomm TLMM state; the current evidence does not resolve it. Do not claim the pins are presently muxed to UART until the active pinctrl handle/map state or driver source clarifies this.
+
+The `pinconf-pins` dump lists no visible per-pin configuration values for GPIO16–GPIO19. This does not invalidate the Device Tree config nodes; it means the debugfs view did not expose applied config values in this output.
+
+Both `/proc/consoles` and `/sys/class/tty/console/active` produced empty output. Therefore no active kernel console is shown by these interfaces. The `ro.boot.console=ttyMSM0` Android property is not sufficient to establish a registered Linux console, and it differs from the registered serial TTY name `ttyHS0`.
+
+The UART device's `uevent` confirms driver `msm_serial_hs`, OF path `/soc/uart@c1af000`, and compatible `qcom,msm-hsuart-v14`. Its sysfs `clock` attribute reads `0`; do not interpret this as the UART clock frequency without the driver's attribute definition. The TTY sysfs directory exposes read-only UART attributes including `irq`, `uartclk`, `iomem_base`, `iomem_reg_shift`, `type`, and `xmit_fifo_size`; their values have not yet been collected.
+
+Conclusion: UART driver binding and TTY registration are confirmed; kernel-console use is not shown; actual active pin function remains unresolved. No pinmux, clock, UART, or hardware register was changed.
