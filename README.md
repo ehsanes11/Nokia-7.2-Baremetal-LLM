@@ -28,8 +28,16 @@ Research project to evaluate whether the `baremetal.llm` Rust inference kernel c
 - `docs/bootloader.md` — read-only bootloader reconnaissance
 - `docs/device-tree.md` — device-tree/source investigation
 - `docs/porting-roadmap.md` — staged engineering plan
+- `crates/arm64-boot-contract` — generic AArch64/FDT entry validation and memory interval planning
+- `crates/fdt-memory-map` — bounded FDT RAM and reservation parser
+- `crates/arm64-feature-policy` — pure feature-register decoding and conservative dispatch policy
+- `crates/portable-runtime` — FDT-to-memory-plan integration and bounded physical-region allocation
+- `qemu/kernel` — QEMU `virt` ARM64 image that consumes the validated memory plan and runs a deterministic synthetic GGUF through tokenizer, scalar prefill, and decode
+- `vendor/baremetal-llm-core` — license-preserving pinned upstream model/tokenizer/inference subset used by the QEMU fixture
+- `scripts/generate-synthetic-model-fixture.sh` and `scripts/qemu-memory-smoke.sh` — deterministic fixture generation and offline QEMU inference validation
 - `logs/` — sanitized command output and test records
 - `scripts/` — reproducible, non-destructive helper scripts
+- `scripts/validate-portable-crates.sh` — offline format, host-test, Clippy, and AArch64-check runner for the portable contract crates
 - `kernel/` — future porting work; currently empty
 
 ## First milestone

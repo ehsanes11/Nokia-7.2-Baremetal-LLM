@@ -240,7 +240,7 @@ Observed from the live DT:
 - UART `#address-cells=0`, `#interrupt-cells=1`.
 - `interrupt-map-mask=0xffffffff`.
 - `interrupt-map` is 64 bytes / 16 big-endian 32-bit cells:
-  `<0 1 0 0x71 0 1 1 0 0 0 0xef 0 2 0xe1 0x11 0>`.
+  `<0 1 0 0 0x71 0 1 1 0 0 0xef 0 2 0xe1 0x11 0>` (corrected from an earlier transcription that shifted one zero from before `0x71` to before `0xef`; matches the authoritative raw 64-byte capture in `logs/phase-0-host-capture.txt`).
 - UART compatible is `qcom,msm-hsuart-v14`; interrupt names remain `core_irq`, `bam_irq`, `wakeup_irq`.
 - Root shell is uid 2000; `su -c id` confirms uid 0. Root can read `/sys/firmware/fdt`; SHA-256 is `81742cc4a90ce129dc6365f4195ee8e2899ec50425aee3322e9c3467c962b53e`.
 
@@ -271,3 +271,62 @@ The 64-byte `interrupt-map` is 16 big-endian 32-bit cells. Given UART child `#ad
 3. Child specifier `<2>` -> parent phandle `<0xe1>`, parent unit address `<0x11>`, parent interrupt specifier `<0>`.
 
 This resolves the previous cell-boundary ambiguity: the map contains three entries, not four. The third parent phandle is `0xe1` (225 decimal), not `0x2`; the unrelated `qcom,limit_info-0` phandle 2 is not involved. The first two entries are GIC SPI-type specifiers with numbers 113 and 239 under the standard GIC binding; do not call these Linux IRQ numbers. The third entry's parent node and cell-count properties still need resolution. The `interrupt-map-mask` is `0xffffffff` and each child specifier is matched exactly. Flags cell values are zero; leave trigger interpretation unassigned pending binding/driver evidence.
+
+
+## Fresh exported Device Tree and runtime UART capture — 2026-12-29
+
+The live exported tree was read through `/proc/device-tree` as Android uid 2000. No root shell was used. The raw `/sys/firmware/fdt` blob remains inaccessible (mode `0400`), so there is no fresh raw-FDT hash or standalone `dtc` validation.
+
+### Root identity and address cells
+
+| Property | Fresh result |
+|---|---|
+| Root `model` | `Qualcomm Technologies, Inc. SDM 636 PM660 + PM660L MTP` |
+| Root `compatible` | `qcom,sdm636-mtp`, `qcom,sdm636`, `qcom,mtp` |
+| Root `#address-cells` / `#size-cells` | `<2>` / `<2>` |
+| Root `interrupt-parent` | phandle `0x1` |
+| `/soc/interrupt-controller@17a00000` | `arm,gic-v3`; local address/size/interrupt cell widths `<1>`, `<1>`, `<3>` |
+| `/soc/timer` | `arm,armv8-timer`; `interrupts` property is 48 bytes (12 cells), consistent with four three-cell specifiers under the root GIC parent; timer IDs/flags are not assigned here |
+| `/soc/timer@17920000` | `arm,armv7-timer-mem`; `reg` is 8 bytes under local one-cell address/size widths |
+| `/psci` | `arm,psci-1.0`, `method=smc`; runtime kernel config has `CONFIG_ARM_PSCI_FW=y` |
+
+The root SDM636 strings contradict Android's `ro.board.platform=sdm660` and the earlier repository statements that the live tree selected an SDM660-compatible root. Both values are direct observations; which represents the actual silicon/board configuration is **UNKNOWN**. This is a material platform identity discrepancy, not a basis for selecting either DTB.
+
+### RAM and reserved-memory evidence
+
+Root cell widths are two address cells and two size cells. `/memory/reg` contains two 16-byte tuples, decoded big-endian as:
+
+| Base | Size | Status |
+|---:|---:|---|
+| `0x80000000` | `0x80000000` (2 GiB) | VERIFIED DT declaration |
+| `0x100000000` | `0xfd8c0000` | VERIFIED DT declaration |
+
+Linux separately reports `MemTotal=5872668 kB`; this is usable memory and does not need to equal the DT-declared physical ranges. Reserved-memory nodes with readable static `reg` values are:
+
+| Node | Base | Size |
+|---|---:|---:|
+| `adsp_fw_region@92a00000` | `0x92a00000` | `0x01e00000` |
+| `cdsp_fw_region@94a00000` | `0x94a00000` | `0x00600000` |
+| `dfps_data_mem@0x9f7ff000` | `0x9f7ff000` | `0x00001000` |
+| `modem_fw_region@8ac00000` | `0x8ac00000` | `0x07e00000` |
+| `pil_mba_region@94800000` | `0x94800000` | `0x00200000` |
+| `removed_regions@85800000` | `0x85800000` | `0x03700000` |
+| `splash_region@9d400000` | `0x9d400000` | `0x02300000` |
+| `wlan_msa_guard@85600000` | `0x85600000` | `0x00100000` |
+| `wlan_msa_mem@85700000` | `0x85700000` | `0x00100000` |
+
+Other reserved-memory children (including dynamic pools) exist without a readable static `reg` range in this capture; their run-time allocation and complete reservation map remain **UNKNOWN**. Do not treat the table as the full memory map.
+
+### UART and interrupt map
+
+Fresh tree data confirms `/soc/uart@c1af000` is `qcom,msm-hsuart-v14`, `status=ok`, with `interrupt-names` `core_irq`, `bam_irq`, `wakeup_irq`, `#address-cells=<0>`, `#interrupt-cells=<1>`, `interrupt-parent=<0x1b1>`, and a 64-byte `interrupt-map`. Its three `interrupts` cells remain `<0 1 2>`, and the interrupt-map mask is `0xffffffff`.
+
+The 16 map cells again parse into entries for child specifiers 0, 1, and 2. The first two map through GIC phandle `0x1` to GIC specifiers `<0 113 0>` and `<0 239 0>`. The third entry names parent phandle `0xe1` followed by cells `<0x11 0>`. The initial 2026-12-29 traversal did not find `0xe1`, but the follow-up Phase 0.3 read-only live traversal (see `docs/phase-0-live-reconnaissance.md` and `logs/phase-0-host-capture.txt`) resolved phandle `0xe1` to `/soc/pinctrl@03000000` (`compatible=qcom,sdm660-pinctrl`, `#interrupt-cells=<2>`, `#gpio-cells=<2>`, `interrupt-controller` present, no visible `#address-cells`). Treating `<0x11 0>` as GPIO 17 / flags 0 remains an **INFERENCE** conditional on zero parent unit-address cells, and no Linux IRQ is assigned here. Notably, `qcom,sdm660-pinctrl` deepens the contradiction against the live root's `qcom,sdm636-mtp` compatible; physical SDM636 vs. SDM660 identity remains **UNRESOLVED**. A filtered `/proc/interrupts` search found no UART/c1af000 line, which does not prove the driver has no IRQ resources.
+
+The `c1af000.uart` platform device is bound to `msm_serial_hs`; `runtime_status=suspended`; the driver's `clock` attribute reads `0`; `/sys/class/tty/console/active` is empty. Debugfs `pinmux-pins` shows GPIO16–GPIO19 with owner `c1af000.uart` and current function `gpio`. A `pinctrl-handles` file was not present at the checked path, so the selected state name was not freshly confirmed. These findings are consistent with earlier reports but do not establish external UART wiring or active console use.
+
+Other UART nodes `c16f000`, `c170000`, and `c1b0000` report `status=disabled`; `c1af000` is the only enabled UART among those four. The boot argument references `ttyMSM0` / earlycon address `0xc170000`, which differs from the enabled `ttyHS0` device. Keep the console relationship unresolved.
+
+### Validation limits
+
+Cell widths and byte order above were checked from the readable exported properties, the GIC node's declared widths, and the follow-up Phase 0.3 live resolution of phandle `0xe1` to `/soc/pinctrl@03000000`. The final `<0x11 0>` specifier interpretation remains conditional on absent parent `#address-cells`, and physical SDM636 vs. SDM660 identity remains unresolved. The self-referential `interrupt-parent` on the UART is interpreted through its `interrupt-map`, not treated as a GIC parent directly. `dtc` is not installed on the host, and the root-only full FDT was not read. No Device Tree settings or hardware state were changed.

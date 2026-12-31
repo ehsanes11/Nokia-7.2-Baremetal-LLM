@@ -1,0 +1,211 @@
+Phase 0 sanitized host/device capture
+Collection date: 2026-12-29 UTC
+Repository: /home/tala/Nokia-7.2-Baremetal-LLM-repo (main, origin/main)
+
+Privacy: handset serial, PSN, storage UUID, and their occurrences in Android boot arguments are redacted/omitted. This file contains selected exact outputs, not an unfiltered dump. No authentication material was collected.
+
+Host commands and outputs
+-------------------------
+$ hostname
+tala
+
+$ pwd
+/home/tala
+
+$ uname -a
+Linux tala 6.8.0-163-generic #163-Ubuntu SMP PREEMPT_DYNAMIC Mon Dec 7 15:11:42 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+
+$ git --version
+git version 2.43.0
+
+$ dtc --version
+/bin/bash: line 1: dtc: command not found
+
+$ adb version
+Android Debug Bridge version 1.0.41
+Version 34.0.4-debian
+Installed as /usr/lib/android-sdk/platform-tools/adb
+Running on Linux 6.8.0-163-generic (x86_64)
+
+$ rustc --version; cargo --version; qemu-system-aarch64 --version
+all three commands: not found
+
+Read-only device enumeration (serial redacted)
+-----------------------------------------------
+$ adb devices -l
+List of devices attached
+[REDACTED] device usb:[REDACTED] product:Daredevil_00WW model:Nokia_7_2 device:DDV_sprout transport_id:1
+
+Android shell identity
+----------------------
+$ adb shell id
+uid=2000(shell) gid=2000(shell) groups=2000(shell),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),1078(ext_data_rw),1079(ext_obb_rw),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats),3009(readproc),3011(uhid),3012(readtracefs) context=u:r:shell:s0
+
+Selected Android properties
+---------------------------
+ro.product.manufacturer=HMD Global
+ro.product.model=Nokia 7.2
+ro.product.device=DDV_sprout
+ro.product.name=Daredevil_00WW
+ro.build.fingerprint=Nokia/Daredevil_00WW/DDV_sprout:11/RKQ1.210607.001/00WW_3_690:user/release-keys
+ro.build.version.release=14
+ro.build.version.sdk=34
+ro.build.version.security_patch=2024-08-05
+ro.build.id=AP2A.240805.005
+ro.build.display.id=lineage_Daredevil-userdebug 14 AP2A.240805.005 eng.root.20240901.175103
+ro.lineage.version=21.0-20240901-UNOFFICIAL-Daredevil
+ro.lineage.build.version=21.0
+ro.board.platform=sdm660
+ro.soc.model=<empty>
+ro.boot.hardware=qcom
+ro.boot.bootdevice=c0c4000.sdhci
+ro.boot.slot_suffix=_b
+ro.boot.verifiedbootstate=orange
+ro.boot.flash.locked=0
+ro.boot.selinux=permissive
+ro.bootloader=unknown
+ro.bootmode=unknown
+ro.boot.console=ttyMSM0
+
+Kernel, CPU, memory, and access results
+---------------------------------------
+uname -a: Linux localhost 4.4.205-black_caps+ #1 SMP PREEMPT Sun Sep 1 17:56:27 IST 2024 aarch64 Toybox
+MemTotal:        5872668 kB
+CPU present/online/possible: 0-7 / 0-7 / 0-7
+CPU topology core_id/package_id: cpu0=0/0 cpu1=1/0 cpu2=2/0 cpu3=3/0 cpu4=0/1 cpu5=1/1 cpu6=2/1 cpu7=3/1
+CPU max frequencies (kHz): cpu0-3=1843200; cpu4-7=2208000
+Runtime config: CONFIG_ARM64=y, CONFIG_SMP=y, CONFIG_NR_CPUS=8, CONFIG_HZ=100, CONFIG_OF=y, CONFIG_OF_FLATTREE=y, CONFIG_SERIAL_MSM_HS=y, CONFIG_ARM_ARCH_TIMER=y, CONFIG_ARM_GIC=y, CONFIG_ARM_GIC_V3=y, CONFIG_ARM_PSCI_FW=y; CONFIG_SERIAL_MSM is not set
+/proc/device-tree -> /sys/firmware/devicetree/base (readable)
+/sys/firmware/fdt: mode 0400, size 411640 bytes; inaccessible to uid 2000
+/proc/cmdline: Permission denied
+/proc/bootconfig: No such file or directory
+getenforce: Couldn't get enforcing status: Permission denied
+
+Selected live Device Tree values (cells shown as decoded big-endian integers)
+-----------------------------------------------------------------------------
+Root model: Qualcomm Technologies, Inc. SDM 636 PM660 + PM660L MTP
+Root compatible: qcom,sdm636-mtp; qcom,sdm636; qcom,mtp
+Root #address-cells=2; #size-cells=2; interrupt-parent=0x1
+/soc/interrupt-controller@17a00000: compatible=arm,gic-v3; #address-cells=1; #size-cells=1; #interrupt-cells=3
+/soc/timer: compatible=arm,armv8-timer; interrupts property length=48 bytes (12 cells)
+/soc/timer@17920000: compatible=arm,armv7-timer-mem; reg length=8 bytes
+/psci: compatible=arm,psci-1.0; method=smc
+/memory/reg tuples: <0x80000000 0x80000000>; <0x100000000 0xfd8c0000>
+
+Static reserved-memory reg tuples (base/size)
+----------------------------------------------
+adsp_fw_region@92a00000: 0x92a00000 / 0x01e00000
+cdsp_fw_region@94a00000: 0x94a00000 / 0x00600000
+dfps_data_mem@0x9f7ff000: 0x9f7ff000 / 0x00001000
+modem_fw_region@8ac00000: 0x8ac00000 / 0x07e00000
+pil_mba_region@94800000: 0x94800000 / 0x00200000
+removed_regions@85800000: 0x85800000 / 0x03700000
+splash_region@9d400000: 0x9d400000 / 0x02300000
+wlan_msa_guard@85600000: 0x85600000 / 0x00100000
+wlan_msa_mem@85700000: 0x85700000 / 0x00100000
+
+UART/GIC and interrupt map
+--------------------------
+/soc/uart@c1af000 compatible=qcom,msm-hsuart-v14; status=ok
+interrupt-parent=0x1b1; #address-cells=0; #interrupt-cells=1
+interrupt-names=core_irq bam_irq wakeup_irq
+interrupts cells=<0 1 2>; interrupt-map length=64 bytes; mask=0xffffffff
+interrupt-map cells=<0 1 0 0x71 0 1 1 0 0 0 0xef 0 2 0xe1 0x11 0>  [NOTE: transcription typo shifting one zero from before 0x71 to before 0xef; see authoritative raw 64-byte capture and corrected 16-cell decode in the Phase 0.3 section below]
+First two map entries target GIC phandle 1 and specifiers <0 113 0> and <0 239 0>.
+Third map entry target phandle 0xe1, unit address <0x11>, interrupt specifier <0>; no matching visible phandle property was found.
+Filtered /proc/interrupts for uart/msm_hs/c1af/c170/c16f/c1b0: no output.
+
+UART runtime
+------------
+driver link: /sys/bus/platform/drivers/msm_serial_hs
+power/runtime_status: suspended
+clock: 0
+/sys/class/tty/console/active: empty
+debugfs pinmux-pins: GPIO16-19 owned by c1af000.uart; function gpio
+checked debugfs pinctrl-handles path: absent
+
+Read-only limitations
+---------------------
+No root shell was requested or used. No Fastboot command or mode transition was run. No FDT blob was copied. No boot arguments containing identifiers were recorded. No device writes, reboots, unlocks, flashes, erases, format operations, or slot changes were performed.
+
+
+Phase 0.3 follow-up capture — 2026-12-29 UTC
+===========================================
+
+Repository pre-edit state:
+--------------------------
+Path: /home/tala/Nokia-7.2-Baremetal-LLM-repo
+Branch: main
+Remote: origin https://github.com/ehsanes11/Nokia-7.2-Baremetal-LLM.git
+Existing modified paths at start: docs/bootloader.md, docs/device-tree.md, docs/hardware.md
+Existing untracked paths at start: docs/phase-0-live-reconnaissance.md, logs/phase-0-host-capture.txt
+All existing changes were preserved.
+
+Candidate-file search:
+----------------------
+Read-only `find` searches of the checkout and `/home/tala` found no `*.dtb`, `*.dts`, or `*.dtsi` files. Static candidate values below refer to existing `docs/bootloader.md` entries dated 2026-12-24; no candidate binary was available for a fresh comparison.
+
+Fresh read-only Android output (ADB shell uid 2000):
+----------------------------------------------------
+ro.build.version.release=14
+ro.build.version.sdk=34
+ro.build.version.codename=REL
+ro.build.version.incremental=eng.root.20240901.175103
+ro.build.id=AP2A.240805.005
+ro.build.display.id=lineage_Daredevil-userdebug 14 AP2A.240805.005 eng.root.20240901.175103
+ro.build.fingerprint=Nokia/Daredevil_00WW/DDV_sprout:11/RKQ1.210607.001/00WW_3_690:user/release-keys
+ro.system.build.fingerprint=Nokia/Daredevil_00WW/DDV_sprout:11/RKQ1.210607.001/00WW_3_690:user/release-keys
+ro.vendor.build.fingerprint=Nokia/Daredevil_00WW/DDV_sprout:10/QKQ1.191014.001/00WW_2_340:user/release-keys
+ro.bootimage.build.fingerprint=Nokia/Daredevil_00WW/DDV_sprout:10/QKQ1.191014.001/00WW_2_340:user/release-keys
+ro.odm.build.fingerprint=Nokia/Daredevil_00WW/DDV_sprout:10/QKQ1.191014.001/00WW_2_340:user/release-keys
+ro.product.build.fingerprint=
+ro.lineage.version=21.0-20240901-UNOFFICIAL-Daredevil
+ro.lineage.build.version=21.0
+ro.board.platform=sdm660
+ro.boot.hardware=qcom
+
+Fresh live selector bytes:
+-------------------------
+qcom,msm-id=00 00 01 3d 00 00 00 00
+qcom,board-id=00 00 00 08 00 00 00 00
+qcom,pmic-id=00 01 00 1b 01 01 01 1a 00 00 00 00 00 00 00 00
+           =00 01 00 1b 02 01 01 1a 00 00 00 00 00 00 00 00
+           =00 01 00 1b 01 02 00 1a 00 00 00 00 00 00 00 00
+
+Fresh UART property bytes:
+-------------------------
+compatible=qcom,msm-hsuart-v14
+status=ok
+reg=0c 1a f0 00 00 00 02 00 0c 18 40 00 00 01 f0 00
+phandle=00 00 01 b1
+interrupt-parent=00 00 01 b1
+interrupts=00 00 00 00 00 00 00 01 00 00 00 02
+interrupt-names=core_irq bam_irq wakeup_irq
+interrupt-map=00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 71 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 ef 00 00 00 00 00 00 00 02 00 00 00 e1 00 00 00 11 00 00 00 00
+interrupt-map-mask=ff ff ff ff
+#address-cells=00 00 00 00
+#interrupt-cells=00 00 00 01
+
+Live phandle-resolution results:
+-------------------------------
+phandle 0x1 -> /sys/firmware/devicetree/base/soc/interrupt-controller@17a00000
+  compatible=arm,gic-v3; #address-cells=1; #interrupt-cells=3; interrupt-controller present
+phandle 0x1b1 -> /sys/firmware/devicetree/base/soc/uart@c1af000
+  compatible=qcom,msm-hsuart-v14; #address-cells=0; #interrupt-cells=1
+phandle 0xe1 -> /sys/firmware/devicetree/base/soc/pinctrl@03000000
+  compatible=qcom,sdm660-pinctrl; #address-cells property absent; #interrupt-cells=2; #gpio-cells=2; interrupt-controller present
+
+Map interpretation:
+-------------------
+Cells 0 and 1 map through GIC phandle 0x1 to <0 113 0> and <0 239 0>.
+Cell 2 maps to phandle 0xe1 with remaining cells <0x11 0>. Interpreting these as GPIO 17 / flags 0 assumes zero parent unit-address cells; this is an inference because the resolved pinctrl node has no visible #address-cells property.
+Exact 16-cell sequence from the fresh bytes: <0 1 0 0 0x71 0 1 1 0 0 0xef 0 2 0xe1 0x11 0>.
+Correction: the older 2026-12-24 compact cell sequence in docs/device-tree.md omits a zero before 0x71; fresh byte output above is authoritative.
+
+Static selector record (from existing docs/bootloader.md, not fresh DTB files):
+-------------------------------------------------------------------------------
+DTB 1/2 MSM ID=<0x159 0>, board=<8 0>, PMIC records reported matching; live MSM ID mismatch.
+DTB 3/4 MSM ID=<0x13d 0>, board=<8 0>, PMIC records reported matching; all recorded live selectors match.
+Local candidate DTB/DTS files: none found under checkout or /home/tala.
+
+No serials, PSNs, storage UUIDs, raw boot arguments, or authentication data are included. No root command or device write was used.

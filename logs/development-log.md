@@ -1,0 +1,178 @@
+# Development log
+
+## 2026-12-29 — initial autonomous engineering session
+
+### Investigated
+
+- Verified the local repository path, `main` branch, origin URL and existing local changes. Preserved all existing work.
+- Read the project documentation and inspected local files. No Nokia DTB/DTS source files are present.
+- Cloned the public upstream reference to `/tmp/baremetal.llm-upstream` at `16e472e92fab852ebe6f63e9db72990e352784dc` for read-only inspection.
+- Inspected workspace manifests, architecture/model/backend/kernel documentation, license notices and key entry points.
+- Verified the Nokia kernel candidate repository, exact cited commit, 4.4.205 Makefile version and matching HSUART compatible through read-only GitHub API calls.
+- Read ARM CPU feature lines from `/proc/cpuinfo`; NEON/ASIMD is advertised on all eight cores, dot-product is not advertised.
+
+### Implemented
+
+- Added Phase 0 hardware compatibility and kernel/DT provenance reports.
+- Added upstream architecture analysis and an evidence-gated porting plan.
+- Added project status and known limitations documentation.
+
+### Tests and validation
+
+- `git diff --check`: passed for tracked changes. New untracked Markdown files were checked separately for trailing whitespace; intentional hard-break whitespace was removed.
+- Rust tests, builds, QEMU, AArch64 cross-compilation: not run; host lacks Rust and QEMU tools. No packages installed.
+- Phone commands were read-only ADB shell property/CPU reads. No root, reboot, Fastboot, or device writes.
+
+### Remaining
+
+- Resolve the SDM636/SDM660 and build fingerprint inconsistencies.
+- Obtain trusted exact kernel/DT provenance and finish Phase 0 exit evidence.
+- Complete the host/QEMU baseline after toolchain setup and required host prerequisites are available.
+
+## 2026-12-29 — Phase 1 host validation planning
+
+### Investigated
+
+- Reconfirmed the pinned upstream worktree at `16e472e92fab852ebe6f63e9db72990e352784dc`; it is the 91 MiB reference checkout under `/tmp/baremetal.llm-upstream`.
+- Read the upstream toolchain files, root and kernel manifests/lockfiles, CI QEMU job, model inventory, synthetic inference test, and QEMU scripts.
+- Verified the workspace declares Rust 1.94, edition 2021, while `rust-toolchain.toml` follows floating `stable` and requests `rustfmt`, `clippy`, `llvm-tools`, `aarch64-unknown-none`, and `aarch64-linux-android`.
+- Found `synthetic_model_loads_and_runs` in `inference-core`: it builds synthetic GGUF bytes in memory, loads a model, and performs scalar prefill/decode without external weights.
+- Found `tools/qemu-smoke.sh`, which boots the default kernel on QEMU and checks `BMLLM: SELFTEST PASS` without fetching a model. `tools/qemu-infer.sh` runs `tools/models/fetch.sh` if its GGUF is absent, so it was excluded.
+- Rechecked host inventory: x86_64 Ubuntu 24.04.5, 8 logical CPUs, 15 GiB RAM (about 14 GiB available), 80 GiB free disk. Rust/Cargo/rustup, QEMU, Clang, GCC, Make, CMake, dtc, and pkg-config are absent from PATH.
+
+### Implemented
+
+- Added `docs/phase-1-host-validation-plan.md` with exact proposed toolchain/test commands, target requirements, model-download boundary, disk budget, and execution blockers.
+- Updated `docs/PROJECT_STATUS.md` to reflect Phase 1 planning and the unexecuted baseline.
+
+### Tests and validation
+
+- No package was installed. No Cargo build/test or QEMU run was attempted because the required tools are absent and installation is deferred.
+- `git diff --check`: passed (no whitespace errors). No build/test pass is claimed.
+
+### Next
+
+- Install the approved QEMU package and the evidenced `gcc` host linker from an interactive privileged session, then rerun blocked commands. Preserve no-model-download and read-only-phone constraints.
+
+## 2026-12-29 — approved host toolchain setup and validation attempt
+
+### Host preflight
+
+- `cat /etc/os-release`: Ubuntu 24.04.5 LTS (Noble Numbat).
+- `df -h /home/tala`: 98 GiB total, 13 GiB used, 80 GiB available.
+- `free -h`: 15 GiB RAM; about 14 GiB available; 4 GiB swap unused.
+- `git status --short --branch`: `main...origin/main` with pre-existing modifications/untracked documentation. All were preserved.
+
+### Commands and outcomes
+
+- `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none` — exit 0; rustup installed. Bootstrap warned that host `cc` is missing.
+- `source /home/tala/.cargo/env && rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy --component llvm-tools --target aarch64-unknown-none` — exit 0; rustc 1.94.0 (4a4ef493e, 2026-03-02) installed.
+- `source /home/tala/.cargo/env && rustc +1.94.0 -Vv && cargo +1.94.0 -V && rustup +1.94.0 component list --installed && rustup +1.94.0 target list --installed` — exit 0; verified rustc/cargo 1.94.0, rustfmt, clippy, llvm-tools, and `aarch64-unknown-none`.
+- `sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm` — exit 1 before apt ran: `sudo: a terminal is required to read the password` / `sudo: a password is required`. QEMU remains uninstalled.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar` — sandbox attempt failed to resolve crates.io; approved network retry fetched crates but exited 101 with `linker cc not found` while linking backend-scalar/model-format test binaries.
+- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --tests -p model-format -p tokenizer -p backend-scalar` — exit 0; test targets type-checked, but tests were not executed.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs` — exit 101; Cargo could not link test binaries due `linker cc not found`. Synthetic inference was not executed.
+- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --tests -p inference-core` — exit 0; test code type-checked, no test execution.
+- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none` — sandbox attempt failed to resolve static.crates.io; approved network retry fetched locked crates but exited 101 because the `generic-array` build script could not find/link `cc`.
+- `tools/qemu-smoke.sh` — exit 2: `qemu-smoke: qemu-system-aarch64 not found`.
+
+### Result and next
+
+Rust setup and compile-only checks passed. No unit tests, scalar inference, kernel check, or QEMU smoke passed. Actual errors establish that a host C linker is required for requested test/kernel commands; `gcc` is the smallest identified package candidate. The approved QEMU installation is pending because the command runner cannot provide the interactive sudo password. No model weights were fetched and no phone/ADB command was used. The detailed results are also in `docs/phase-1-host-validation-plan.md` and the project status is updated.
+
+## 2026-12-29 — resumed Phase 1 and Phase 2 design
+
+### Host validation
+
+- At session start, read `docs/PROJECT_STATUS.md` and this log, then verified repository state. The previous project changes remained present.
+- A later host check found `/usr/bin/cc`, `/usr/bin/qemu-system-aarch64`, installed `gcc` 4:13.2.0-7ubuntu1, and `qemu-system-arm` 1:8.2.2+ds-0ubuntu1.20. The current session did not install these packages; provenance is unknown.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar` completed successfully: model-format 51 passed/1 ignored, tokenizer 25 passed, scalar 11 passed/1 ignored.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs` passed 1 synthetic Qwen3.5 scalar inference test; 120 library tests were filtered.
+- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none` passed in 10.40 seconds.
+- `source /home/tala/.cargo/env && RUSTUP_TOOLCHAIN=1.94.0 tools/qemu-smoke.sh` built the image then failed because `efi-virtio.rom` was unavailable.
+- `timeout 60 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a76 -smp 4 -m 2G -nographic -net none -kernel kernel/target/aarch64-unknown-none/release/bmllm-kernel.img` exited 0 and printed `BMLLM: SELFTEST PASS`. This is QEMU virt evidence only.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked --workspace` completed without reported failures. It ran extensive synthetic and fault-injection tests. Model-dependent, measurement-only, and internet-dependent tests marked ignored by upstream remained ignored.
+- `source /home/tala/.cargo/env && cargo +1.94.0 fmt --all -- --check` completed with no formatting differences.
+- `sudo apt-get install -y --no-install-recommends ipxe-qemu` failed before apt ran because sudo required an interactive password. The direct no-network QEMU smoke passed, so this package is only needed for the unmodified upstream wrapper's default network setup.
+- No model weights were downloaded. No ADB or phone command was used.
+
+### Documentation and design
+
+- Updated `docs/architecture-analysis.md` with actual baseline outcomes and the Phase 1 conclusion.
+- Updated `docs/porting-plan.md` to distinguish completed host/emulator work from Nokia evidence.
+- Added `docs/system-architecture.md` with shared core, memory, backend dispatch, platform boundary, logging, and validation decisions. It contains no guessed Nokia addresses or initialization sequence.
+- A read-only source review of pinned `crates/platform-api/src/lib.rs` and `platform/qemu-virt/src/lib.rs` confirmed the reusable `Clock`, `Console`, `WorkerPool`, topology/feature summary contracts. Memory-map parsing, exclusions, boot handoff, and heap backing are platform-specific rather than a shared trait; the architecture document now records that limitation.
+- Public Nokia DDV `lineage-24.0` `BoardConfig.mk` selects `sdm660-common` and sets the bootloader board name to `sdm660`. Recorded as branch-specific static corroboration only; installed LineageOS 21 provenance and physical silicon remain unresolved.
+- Focused `cargo clippy --locked --all-targets -p model-format -p tokenizer -p backend-scalar -p inference-core -- -D warnings` passed (exit 0).
+- `cargo clippy --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none -- -D warnings` passed (exit 0).
+- Corrected the Phase 1 plan's stale present-tense inventory: GCC/`cc` and QEMU were later observed and used; their installation provenance remains unknown.
+- Final `git diff --check` passed; a separate scan of the updated untracked documents found no trailing whitespace. Worktree changes remain uncommitted.
+- Updated `docs/PROJECT_STATUS.md`; Phase 0 hardware/source provenance remains the gate before a Nokia platform implementation.
+
+### Current blocker
+
+- The live Nokia evidence still conflicts on SDM636/SDM660 and does not establish the exact selected DTB or bare-metal boot/memory contract. QEMU pretrained-model inference is also unrun because model downloads remain disallowed. Do not claim physical or Nokia bare-metal execution.
+
+## 2026-12-29 — Phase 0 source follow-up and portable contract milestone
+
+### Session start and live identity
+
+- Re-read `docs/PROJECT_STATUS.md` and `logs/development-log.md`, then checked the repository status. Existing tracked documentation modifications and untracked reports were preserved; no commit, push, or cleanup command was run.
+- The first sandbox ADB query failed while binding local port 5037 (`could not install *smartsocket* listener: Operation not permitted`). Retried the same read-only query through host-context approval; it returned current properties without serial output. No phone state was changed.
+- Fresh live values: Android 14 / SDK 34; Lineage `21.0-20240901-UNOFFICIAL-Daredevil`; incremental `eng.root.20240901.175103`; build ID `AP2A.240805.005`; display `lineage_Daredevil-userdebug 14 AP2A.240805.005 eng.root.20240901.175103`; kernel `4.4.205-black_caps+` dated 2024-09-01. Legacy Android 11 system and Android 10 vendor/boot/ODM fingerprint strings remain unexplained.
+- Public Nokia-SDM660 build listing contains `lineage-21.0-20240901-UNOFFICIAL-Daredevil.zip`. The matching date/name supports the likely build identity but does not authenticate the installed artifact; no package was downloaded.
+
+### Source provenance and SDM636/SDM660 comparison
+
+- Read-only GitHub API inspection of `Nokia-SDM660/android_kernel_nokia_LC-SDM660` found branch `android-15.0-GCC` at `b3b44952020ec5b90fc126cb32346a60118739c0`, dated 2023-11-12. Its Makefile reports `VERSION=4`, `PATCHLEVEL=4`, `SUBLEVEL=205`.
+- In that revision, `sdm636-mtp.dts` matches the live root model, compatible values, board selector, and PMIC tuples. `sdm636.dtsi` specifies MSM ID 345 / `0x159`; `sdm660.dtsi` specifies 317 / `0x13d`, matching the live MSM selector. `sdm660-mtp.dts` shares the board and PMIC selectors but has SDM660 root strings.
+- This establishes that the live root fields and MSM selector align with different source-family descriptions. It does not prove this branch built the handset kernel or resolve silicon identity. The branch predates the 2024 image, and no matching `black_caps+` source/config/hash was found.
+- Source, build identity, and evidence classifications are recorded in `docs/boot-contract.md`, `docs/phase-0-hardware-research.md`, `docs/phase-0-kernel-dtb-provenance.md`, and the appended live capture in `docs/phase-0-live-reconnaissance.md`.
+
+### Implemented
+
+- Added a root Cargo workspace and pinned `rust-toolchain.toml` for Rust 1.94.0, rustfmt, Clippy, llvm-tools, and `aarch64-unknown-none`.
+- Added `crates/arm64-boot-contract`: validates generic AArch64 Image-style x0–x3 FDT handoff values and computes free intervals from sorted RAM banks, loaded image/FDT extents, and typed reservations. Unknown extents fail closed; calculation allocates nothing.
+- Added `crates/fdt-memory-map`: bounded version-17 FDT parser for memory banks, FDT memreserve entries, static `/reserved-memory` entries, and unresolved dynamic reservations. It uses byte-slice reads only and does not dereference physical addresses.
+- Added `crates/arm64-feature-policy`: pure ID-register field decoder and conservative NEON/scalar worker-pool policy. It performs no system-register reads and executes no SIMD.
+- Added `scripts/validate-portable-crates.sh`; documented generic evidence and limits in `docs/boot-contract.md` and `docs/cpu-feature-policy.md`. Updated README, system architecture, Phase 0 records, and status.
+
+### Tests and exact results
+
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --workspace --offline` passed: 23 unit tests (11 boot contract, 7 FDT parser/integration, 5 feature policy), zero failures; doc-tests passed with zero tests.
+- `bash scripts/validate-portable-crates.sh` passed. The script ran `cargo +1.94.0 fmt --all -- --check`, the locked/offline workspace tests, locked/offline workspace Clippy with `-D warnings`, and locked/offline workspace `cargo check --target aarch64-unknown-none`.
+- `source /home/tala/.cargo/env && cargo +1.94.0 build --workspace --release --locked --offline` passed (optimized host libraries).
+- `source /home/tala/.cargo/env && cargo +1.94.0 build --workspace --release --target aarch64-unknown-none --locked --offline` passed (optimized AArch64 bare-target libraries).
+- `bash -n scripts/validate-portable-crates.sh` passed.
+- During development the first FDT compile found missing test `std`, a fixture lifetime issue, and an inferred field type; these were corrected. Initial synthetic parser failures exposed incorrect test string-table offsets; the fixture was corrected. Clippy's modulo warning was fixed. One feature-policy test expected the wrong AdvSIMD value for a neighboring bit; the test input was corrected. All checks pass in the final consolidated run.
+- No device FDT was read, no phone write or configuration change was attempted, and no model was downloaded. These host/synthetic results do not establish DDV boot compatibility or inference execution.
+
+### Remaining blockers
+
+- The public Longcheer source is only a candidate, not the exact installed kernel/DT source. A trusted September 2024 build manifest and exact kernel commit/config/hash remain unavailable.
+- The live root model/compatible strings match SDM636 MTP source while the live MSM selector matches SDM660 source. Physical SoC and bootloader-selected DTB remain unknown.
+- The generic FDT and memory contract code has no runtime adapter; full reservation ownership, mapping coverage, initial EL/cache/MMU state, and bootloader acceptance are not established for Nokia.
+- The exact Lineage build artifact was not downloaded or signature/hash checked. Nokia execution and pretrained-model inference remain unverified.
+
+## 2026-12-29 — adversarial FDT tests and portable memory runtime
+
+### Implemented
+
+- Reviewed the FDT parser and found it accepted bytes after `FDT_END` and properties after child nodes. Both malformed forms are now rejected.
+- Added synthetic parser cases for truncated property payloads, strings offsets outside the strings block, trailing structure tokens, property ordering, RAM region capacity, and mixed two-cell address/one-cell size tuples.
+- Added `crates/portable-runtime`. `MemoryPlan::from_fdt` parses an FDT, combines its reservations with a bounded caller-supplied reservation list, and invokes the fail-closed planner. `PhysicalRegionAllocator` implements bounded first-fit address allocation, checked power-of-two alignment, splitting, opaque handles, release, and adjacent-region coalescing.
+- The allocator returns physical ranges only. It does not expose pointers, map memory, or implement `GlobalAlloc`; a platform mapping contract remains necessary before model allocations can use it.
+- Added an end-to-end synthetic FDT test that derives free regions around kernel/FDT objects and a platform reservation, then allocates an aligned region.
+
+### Validation
+
+- `source /home/tala/.cargo/env && cargo +1.94.0 test -p fdt-memory-map --offline`: an initial malformed test fixture used the wrong inherited size-cell width; after correction, 13 tests passed.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test -p portable-runtime --offline`: passed 5 tests, including full-capacity release coalescing and parser-to-allocator integration.
+- `source /home/tala/.cargo/env && cargo +1.94.0 test --workspace --offline`: passed 34 unit tests across four crates, zero failures.
+- `cargo +1.94.0 fmt --all` applied formatting. Full Clippy, AArch64 checks, QEMU integration, and inference integration remain pending after later implementation stages.
+
+### Remaining
+
+- The portable allocator still needs a target-owned pointer mapping and synchronization policy before it can back `alloc` on bare metal.
+- No local kernel currently consumes the new runtime crate. QEMU `virt` bring-up is the next implementation stage; Nokia remains blocked by unresolved boot/DTB provenance and no proven mapping contract.
+- The actual GGUF/tokenizer/transformer pipeline is not yet part of this workspace. Previously executed upstream synthetic inference tests are not evidence for this runtime or a QEMU inference target.
