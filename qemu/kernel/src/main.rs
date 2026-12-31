@@ -12,13 +12,13 @@ use arm64_feature_policy::{
 };
 use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
+use bmllm_qemu_memory_kernel::heap::BoundedHeap;
 use compute::Backend as ComputeBackend;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::global_asm;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, read_unaligned, write_volatile};
-use core::sync::atomic::{AtomicUsize, Ordering};
 use fdt_memory_map::parse_memory_description;
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits};
@@ -34,80 +34,13 @@ const UART_LCR_H: usize = 0x2c;
 const UART_CR: usize = 0x30;
 const MAX_FDT_BYTES: usize = 2 * 1024 * 1024;
 const HEAP_BYTES: u64 = 64 * 1024 * 1024;
+const DECODE_STEPS: usize = 4;
+const GENERATED_COUNT: usize = DECODE_STEPS + 1;
 const PARITY_MAX_ABS_DIFF: f32 = 1e-4;
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
-struct BumpHeap {
-    next: AtomicUsize,
-    end: AtomicUsize,
-}
-
-impl BumpHeap {
-    const fn new() -> Self {
-        Self {
-            next: AtomicUsize::new(0),
-            end: AtomicUsize::new(0),
-        }
-    }
-
-    fn initialize(&self, base: u64, size: u64) -> bool {
-        let Ok(base) = usize::try_from(base) else {
-            return false;
-        };
-        let Ok(size) = usize::try_from(size) else {
-            return false;
-        };
-        let Some(end) = base.checked_add(size) else {
-            return false;
-        };
-        if self
-            .end
-            .compare_exchange(0, end, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return false;
-        }
-        self.next.store(base, Ordering::Release);
-        true
-    }
-}
-
-unsafe impl GlobalAlloc for BumpHeap {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let limit = self.end.load(Ordering::Acquire);
-        if limit == 0 {
-            return core::ptr::null_mut();
-        }
-        let mask = layout.align() - 1;
-        let mut current = self.next.load(Ordering::Relaxed);
-        loop {
-            let Some(aligned) = current.checked_add(mask).map(|v| v & !mask) else {
-                return core::ptr::null_mut();
-            };
-            let Some(end) = aligned.checked_add(layout.size().max(1)) else {
-                return core::ptr::null_mut();
-            };
-            if end > limit {
-                return core::ptr::null_mut();
-            }
-            match self
-                .next
-                .compare_exchange_weak(current, end, Ordering::AcqRel, Ordering::Relaxed)
-            {
-                Ok(_) => return aligned as *mut u8,
-                Err(observed) => current = observed,
-            }
-        }
-    }
-
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        // Bump storage is reclaimed only when the QEMU image exits. This
-        // bounded smoke runtime performs one inference and then parks.
-    }
-}
-
 #[global_allocator]
-static HEAP: BumpHeap = BumpHeap::new();
+static HEAP: BoundedHeap = BoundedHeap::new();
 
 global_asm!(
     r#"
@@ -268,7 +201,10 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         Ok(allocation) => allocation,
         Err(_) => fail(&mut uart, "bounded model heap allocation failed"),
     };
-    if !HEAP.initialize(heap.range().base, heap.range().size) {
+    // SAFETY: `heap.range()` was carved exclusively from QEMU virt's
+    // identity-mapped FDT free RAM by `PhysicalRegionAllocator` and is not
+    // aliased by the kernel image, stack, or FDT blob.
+    if !unsafe { HEAP.initialize(heap.range().base, heap.range().size) } {
         fail(&mut uart, "model heap initialization failed");
     }
     writeln!(
@@ -330,102 +266,270 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         Err(_) => fail(&mut uart, "synthetic model load failed"),
     };
     let pool = InlinePool;
-    let scalar_outcome =
-        match run_synthetic_inference(&model, &tokenizer, first, second, &Scalar, &pool) {
+    let baseline = HEAP.stats();
+    if !baseline.conserved() {
+        fail(&mut uart, "baseline heap conservation violated");
+    }
+
+    let (expected_tokens, first_generated, first_decoded_buf, first_decoded_len) = {
+        let scalar_outcome = match run_multistep_inference(
+            &model,
+            &tokenizer,
+            &[first, second],
+            DECODE_STEPS,
+            &Scalar,
+            &pool,
+        ) {
             Ok(outcome) => outcome,
             Err(message) => fail(&mut uart, message),
         };
 
-    let final_outcome = match selected_policy {
-        PolicyBackend::Aarch64Neon => {
-            let platform_features = PlatformCpuFeatures {
-                neon: pool_features.neon,
-                fp16: pool_features.fp16,
-                dotprod: pool_features.dotprod,
-                i8mm: pool_features.i8mm,
-                sve: pool_features.sve,
-            };
-            let neon_backend = Aarch64::new(platform_features);
-            let backend_name = neon_backend.name();
-            if !backend_name.starts_with("aarch64-neon") {
-                fail(&mut uart, "NEON policy selected non-NEON backend");
-            }
-            writeln!(&mut uart, "selected-backend={backend_name}").ok();
-            writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
+        let active_outcome = match selected_policy {
+            PolicyBackend::Aarch64Neon => {
+                let platform_features = PlatformCpuFeatures {
+                    neon: pool_features.neon,
+                    fp16: pool_features.fp16,
+                    dotprod: pool_features.dotprod,
+                    i8mm: pool_features.i8mm,
+                    sve: pool_features.sve,
+                };
+                let neon_backend = Aarch64::new(platform_features);
+                let backend_name = neon_backend.name();
+                if !backend_name.starts_with("aarch64-neon") {
+                    fail(&mut uart, "NEON policy selected non-NEON backend");
+                }
+                writeln!(&mut uart, "selected-backend={backend_name}").ok();
+                writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
 
-            let neon_outcome = match run_synthetic_inference(
-                &model,
-                &tokenizer,
-                first,
-                second,
-                &neon_backend,
-                &pool,
-            ) {
-                Ok(outcome) => outcome,
-                Err(message) => fail(&mut uart, message),
-            };
-            let Some(prefill_max_diff) =
-                max_abs_diff(&scalar_outcome.prefill_logits, &neon_outcome.prefill_logits)
-            else {
-                fail(
+                let neon_outcome = match run_multistep_inference(
+                    &model,
+                    &tokenizer,
+                    &[first, second],
+                    DECODE_STEPS,
+                    &neon_backend,
+                    &pool,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(message) => fail(&mut uart, message),
+                };
+
+                let Some(prefill_max_diff) =
+                    max_abs_diff(&scalar_outcome.prefill_logits, &neon_outcome.prefill_logits)
+                else {
+                    fail(
+                        &mut uart,
+                        "scalar-vs-neon prefill logits shape/finite mismatch",
+                    );
+                };
+                if prefill_max_diff > PARITY_MAX_ABS_DIFF {
+                    fail(
+                        &mut uart,
+                        "scalar-vs-neon prefill logits exceeded tolerance",
+                    );
+                }
+                if scalar_outcome.decode_step_logits.len() != DECODE_STEPS
+                    || neon_outcome.decode_step_logits.len() != DECODE_STEPS
+                {
+                    fail(&mut uart, "scalar-vs-neon decode step count mismatch");
+                }
+
+                let mut decode_max_diff = 0.0f32;
+                for step in 0..DECODE_STEPS {
+                    let Some(step_diff) = max_abs_diff(
+                        &scalar_outcome.decode_step_logits[step],
+                        &neon_outcome.decode_step_logits[step],
+                    ) else {
+                        fail(&mut uart, "scalar-vs-neon decode step logits mismatch");
+                    };
+                    if step_diff > PARITY_MAX_ABS_DIFF {
+                        fail(&mut uart, "scalar-vs-neon decode step exceeded tolerance");
+                    }
+                    if step_diff > decode_max_diff {
+                        decode_max_diff = step_diff;
+                    }
+                }
+
+                if neon_outcome.generated_tokens != scalar_outcome.generated_tokens
+                    || neon_outcome.decoded != scalar_outcome.decoded
+                {
+                    fail(&mut uart, "scalar-vs-neon multi-step token mismatch");
+                }
+
+                writeln!(
                     &mut uart,
-                    "scalar-vs-neon prefill logits shape/finite mismatch",
-                );
-            };
-            let Some(decode_max_diff) =
-                max_abs_diff(&scalar_outcome.decode_logits, &neon_outcome.decode_logits)
-            else {
-                fail(
+                    "scalar-vs-neon parity steps={} prefill_max_diff={prefill_max_diff:.6e} decode_max_diff={decode_max_diff:.6e} tokens={:?} decoded={:?}",
+                    DECODE_STEPS,
+                    neon_outcome.generated_tokens,
+                    core::str::from_utf8(&neon_outcome.decoded).unwrap_or("<invalid utf8>")
+                )
+                .ok();
+                writeln!(&mut uart, "SCALAR VS NEON MULTISTEP PARITY PASS").ok();
+                writeln!(&mut uart, "SCALAR VS NEON PARITY PASS").ok();
+                neon_outcome
+            }
+            PolicyBackend::Scalar => {
+                writeln!(&mut uart, "selected-backend=scalar").ok();
+                writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
+                writeln!(
                     &mut uart,
-                    "scalar-vs-neon decode logits shape/finite mismatch",
-                );
-            };
-            if prefill_max_diff > PARITY_MAX_ABS_DIFF || decode_max_diff > PARITY_MAX_ABS_DIFF {
-                fail(&mut uart, "scalar-vs-neon logits exceeded parity tolerance");
+                    "scalar-vs-neon parity skipped (NEON not advertised on all workers)"
+                )
+                .ok();
+                scalar_outcome
             }
-            if neon_outcome.generated != scalar_outcome.generated
-                || neon_outcome.decoded != scalar_outcome.decoded
-            {
-                fail(&mut uart, "scalar-vs-neon generated token mismatch");
-            }
-            writeln!(
-                &mut uart,
-                "scalar-vs-neon parity prefill_max_diff={prefill_max_diff:.6e} decode_max_diff={decode_max_diff:.6e} token={} decoded={:?}",
-                neon_outcome.generated,
-                core::str::from_utf8(&neon_outcome.decoded).unwrap_or("<invalid utf8>")
-            )
-            .ok();
-            writeln!(&mut uart, "SCALAR VS NEON PARITY PASS").ok();
-            neon_outcome
-        }
-        PolicyBackend::Scalar => {
-            writeln!(&mut uart, "selected-backend=scalar").ok();
-            writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
-            writeln!(
-                &mut uart,
-                "scalar-vs-neon parity skipped (NEON not advertised on all workers)"
-            )
-            .ok();
-            scalar_outcome
-        }
+        };
+
+        let mut first_decoded_vec = Vec::new();
+        tokenizer.decode(
+            &[active_outcome.generated_tokens[0]],
+            &mut first_decoded_vec,
+        );
+        let mut first_decoded_buf = [0u8; 32];
+        let first_decoded_len = first_decoded_vec.len().min(first_decoded_buf.len());
+        first_decoded_buf[..first_decoded_len]
+            .copy_from_slice(&first_decoded_vec[..first_decoded_len]);
+
+        (
+            active_outcome.generated_tokens,
+            active_outcome.generated_tokens[0],
+            first_decoded_buf,
+            first_decoded_len,
+        )
     };
+
+    let after_parity = HEAP.stats();
+    if !after_parity.conserved()
+        || after_parity.live_bytes != baseline.live_bytes
+        || after_parity.live_block_bytes != baseline.live_block_bytes
+        || after_parity.free_bytes != baseline.free_bytes
+        || after_parity.live_allocs() != baseline.live_allocs()
+    {
+        fail(
+            &mut uart,
+            "heap failed to reclaim parity session allocations",
+        );
+    }
+
+    // Two consecutive bounded sessions to verify deterministic reclamation
+    // and bounded peak usage across repeated runs.
+    let (s1_peak_live, s1_peak_block) = run_reclaim_session(
+        &mut uart,
+        &model,
+        &tokenizer,
+        &[first, second],
+        &expected_tokens,
+        selected_policy,
+        pool_features,
+        &pool,
+    );
+    let after_s1 = HEAP.stats();
+    if !after_s1.conserved()
+        || after_s1.live_bytes != baseline.live_bytes
+        || after_s1.live_block_bytes != baseline.live_block_bytes
+        || after_s1.free_bytes != baseline.free_bytes
+        || after_s1.live_allocs() != baseline.live_allocs()
+        || after_s1.dealloc_count <= after_parity.dealloc_count
+    {
+        fail(&mut uart, "heap leak detected after session 1");
+    }
+
+    let (s2_peak_live, s2_peak_block) = run_reclaim_session(
+        &mut uart,
+        &model,
+        &tokenizer,
+        &[first, second],
+        &expected_tokens,
+        selected_policy,
+        pool_features,
+        &pool,
+    );
+    let after_s2 = HEAP.stats();
+    if !after_s2.conserved()
+        || after_s2.live_bytes != baseline.live_bytes
+        || after_s2.live_block_bytes != baseline.live_block_bytes
+        || after_s2.free_bytes != baseline.free_bytes
+        || after_s2.live_allocs() != baseline.live_allocs()
+        || after_s2.dealloc_count <= after_s1.dealloc_count
+        || s1_peak_live != s2_peak_live
+        || s1_peak_block != s2_peak_block
+    {
+        fail(
+            &mut uart,
+            "heap leak or non-deterministic peak after session 2",
+        );
+    }
 
     writeln!(
         &mut uart,
-        "synthetic inference prompt=[{first},{second}] generated={} decoded={:?}",
-        final_outcome.generated,
-        core::str::from_utf8(&final_outcome.decoded).unwrap_or("<invalid utf8>")
+        "heap-reclaim baseline_live={} s1_peak_live={} s2_peak_live={} s1_peak_block={} s2_peak_block={} after_s1_live={} after_s2_live={} free_bytes={} free_blocks={} allocs={} deallocs={}",
+        baseline.live_bytes,
+        s1_peak_live,
+        s2_peak_live,
+        s1_peak_block,
+        s2_peak_block,
+        after_s1.live_bytes,
+        after_s2.live_bytes,
+        after_s2.free_bytes,
+        after_s2.free_blocks,
+        after_s2.alloc_count,
+        after_s2.dealloc_count
+    )
+    .ok();
+    writeln!(&mut uart, "HEAP RECLAMATION ZERO-LEAK PASS").ok();
+
+    writeln!(
+        &mut uart,
+        "synthetic inference prompt=[{first},{second}] generated={first_generated} decoded={:?}",
+        core::str::from_utf8(&first_decoded_buf[..first_decoded_len]).unwrap_or("<invalid utf8>")
     )
     .ok();
     writeln!(&mut uart, "BMLLM QEMU MEMORY CONTRACT PASS").ok();
     park()
 }
 
-struct InferenceOutcome {
+struct MultiStepOutcome {
     prefill_logits: Vec<f32>,
-    decode_logits: Vec<f32>,
-    generated: u32,
+    decode_step_logits: Vec<Vec<f32>>,
+    generated_tokens: [u32; GENERATED_COUNT],
     decoded: Vec<u8>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_reclaim_session(
+    uart: &mut Uart,
+    model: &Model<'_>,
+    tokenizer: &Tokenizer,
+    prompt: &[u32],
+    expected_tokens: &[u32; GENERATED_COUNT],
+    policy: PolicyBackend,
+    pool_features: arm64_feature_policy::CpuFeatures,
+    pool: &InlinePool,
+) -> (usize, usize) {
+    HEAP.reset_peak_to_live();
+    let outcome = match policy {
+        PolicyBackend::Aarch64Neon => {
+            let backend = Aarch64::new(PlatformCpuFeatures {
+                neon: pool_features.neon,
+                fp16: pool_features.fp16,
+                dotprod: pool_features.dotprod,
+                i8mm: pool_features.i8mm,
+                sve: pool_features.sve,
+            });
+            run_multistep_inference(model, tokenizer, prompt, DECODE_STEPS, &backend, pool)
+        }
+        PolicyBackend::Scalar => {
+            run_multistep_inference(model, tokenizer, prompt, DECODE_STEPS, &Scalar, pool)
+        }
+    };
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(message) => fail(uart, message),
+    };
+    if &outcome.generated_tokens != expected_tokens {
+        fail(uart, "repeated session produced non-deterministic tokens");
+    }
+    let stats = HEAP.stats();
+    (stats.peak_live_bytes, stats.peak_block_bytes)
 }
 
 fn probe_cpu_id_registers() -> (u64, u64, u64) {
@@ -454,14 +558,17 @@ fn probe_cpu_id_registers() -> (u64, u64, u64) {
     (pfr0, isar0, isar1)
 }
 
-fn run_synthetic_inference<B: ComputeBackend>(
+fn run_multistep_inference<B: ComputeBackend>(
     model: &Model<'_>,
     tokenizer: &Tokenizer,
-    first: u32,
-    second: u32,
+    prompt: &[u32],
+    decode_steps: usize,
     backend: &B,
     pool: &InlinePool,
-) -> Result<InferenceOutcome, &'static str> {
+) -> Result<MultiStepOutcome, &'static str> {
+    if decode_steps != DECODE_STEPS {
+        return Err("unexpected decode step count");
+    }
     let mut session = Session::new(
         model,
         SessionOptions {
@@ -473,26 +580,37 @@ fn run_synthetic_inference<B: ComputeBackend>(
     .map_err(|_| "synthetic inference session failed")?;
     let mut hook = NoHook;
     session
-        .prefill(&[first, second], backend, pool, &mut hook)
+        .prefill(prompt, backend, pool, &mut hook)
         .map_err(|_| "synthetic prefill failed")?;
     let prefill_logits = session.logits().to_vec();
     if prefill_logits.is_empty() || !prefill_logits.iter().all(|v| v.is_finite()) {
         return Err("synthetic prefill produced non-finite logits");
     }
-    let generated = greedy_token(&prefill_logits);
-    session
-        .decode(generated, backend, pool, &mut hook)
-        .map_err(|_| "synthetic decode failed")?;
-    let decode_logits = session.logits().to_vec();
-    if decode_logits.is_empty() || !decode_logits.iter().all(|v| v.is_finite()) {
-        return Err("synthetic decode produced non-finite logits");
+
+    let mut generated_tokens = [0u32; GENERATED_COUNT];
+    let mut next_token = greedy_token(&prefill_logits);
+    generated_tokens[0] = next_token;
+
+    let mut decode_step_logits = Vec::with_capacity(decode_steps);
+    for step in 0..decode_steps {
+        session
+            .decode(next_token, backend, pool, &mut hook)
+            .map_err(|_| "synthetic decode failed")?;
+        let step_logits = session.logits().to_vec();
+        if step_logits.is_empty() || !step_logits.iter().all(|v| v.is_finite()) {
+            return Err("synthetic decode produced non-finite logits");
+        }
+        next_token = greedy_token(&step_logits);
+        generated_tokens[step + 1] = next_token;
+        decode_step_logits.push(step_logits);
     }
+
     let mut decoded = Vec::new();
-    tokenizer.decode(&[generated], &mut decoded);
-    Ok(InferenceOutcome {
+    tokenizer.decode(&generated_tokens, &mut decoded);
+    Ok(MultiStepOutcome {
         prefill_logits,
-        decode_logits,
-        generated,
+        decode_step_logits,
+        generated_tokens,
         decoded,
     })
 }

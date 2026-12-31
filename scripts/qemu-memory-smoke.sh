@@ -49,8 +49,16 @@ if ! grep -q 'BACKEND SELECTION PASS' "$log"; then
     echo "qemu-memory-smoke: backend selection pass marker missing" >&2
     exit 1
 fi
+if ! grep -q 'SCALAR VS NEON MULTISTEP PARITY PASS' "$log"; then
+    echo "qemu-memory-smoke: multi-step parity pass marker missing" >&2
+    exit 1
+fi
 if ! grep -q 'SCALAR VS NEON PARITY PASS' "$log"; then
     echo "qemu-memory-smoke: scalar-vs-neon parity pass marker missing" >&2
+    exit 1
+fi
+if ! grep -q 'HEAP RECLAMATION ZERO-LEAK PASS' "$log"; then
+    echo "qemu-memory-smoke: heap reclamation zero-leak pass marker missing" >&2
     exit 1
 fi
 if ! grep -q 'BMLLM QEMU MEMORY CONTRACT PASS' "$log"; then

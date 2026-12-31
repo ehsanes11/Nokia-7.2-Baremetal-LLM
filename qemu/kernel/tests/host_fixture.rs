@@ -91,10 +91,30 @@ fn feature_policy_bridge_matches_scalar_oracle_on_fixture() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
     assert!(prefill_max_diff <= 1e-4, "prefill diff={prefill_max_diff}");
-    assert_eq!(
-        greedy_token(scalar_session.logits()),
-        greedy_token(neon_session.logits())
-    );
+    let mut next_token = greedy_token(scalar_session.logits());
+    assert_eq!(next_token, greedy_token(neon_session.logits()));
+
+    for step in 0..4 {
+        scalar_session
+            .decode(next_token, &Scalar, &InlinePool, &mut hook)
+            .unwrap();
+        neon_session
+            .decode(next_token, &aarch64_backend, &InlinePool, &mut hook)
+            .unwrap();
+        let step_diff = scalar_session
+            .logits()
+            .iter()
+            .zip(neon_session.logits().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(step_diff <= 1e-4, "step {step} diff={step_diff}");
+        let scalar_next = greedy_token(scalar_session.logits());
+        let neon_next = greedy_token(neon_session.logits());
+        assert_eq!(scalar_next, neon_next, "step {step} token mismatch");
+        next_token = scalar_next;
+    }
+    assert_eq!(scalar_session.position(), 6);
+    assert_eq!(neon_session.position(), 6);
 }
 
 fn greedy_token(logits: &[f32]) -> u32 {
