@@ -1,7 +1,11 @@
+use arm64_feature_policy::{
+    common_features, decode_features, select_backend_for_pool, Backend as PolicyBackend,
+};
+use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits};
-use platform_api::InlinePool;
+use platform_api::{CpuFeatures as PlatformCpuFeatures, InlinePool};
 use tokenizer::Tokenizer;
 
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
@@ -40,6 +44,57 @@ fn checked_in_fixture_runs_tokenizer_prefill_and_decode() {
     let mut decoded = Vec::new();
     tokenizer.decode(&[generated], &mut decoded);
     assert_eq!(decoded, b"t2");
+}
+
+#[test]
+fn feature_policy_bridge_matches_scalar_oracle_on_fixture() {
+    // Synthetic Cortex-A57-like ID registers: AdvSIMD present (0), FP16/DP/I8MM/SVE absent.
+    let decoded = decode_features(0, 0, 0);
+    assert!(decoded.neon);
+    assert!(!decoded.fp16 && !decoded.dotprod && !decoded.i8mm && !decoded.sve);
+    assert_eq!(
+        select_backend_for_pool(&[decoded]),
+        PolicyBackend::Aarch64Neon
+    );
+    let pool_features = common_features(&[decoded]);
+    let aarch64_backend = Aarch64::new(PlatformCpuFeatures {
+        neon: pool_features.neon,
+        fp16: pool_features.fp16,
+        dotprod: pool_features.dotprod,
+        i8mm: pool_features.i8mm,
+        sve: pool_features.sve,
+    });
+
+    let gguf = Gguf::parse(FIXTURE, &Limits::default()).unwrap();
+    let model = Model::load(&gguf).unwrap();
+    let opts = SessionOptions {
+        context_len: 8,
+        max_bytes: 16 * 1024 * 1024,
+        kv_type: KvType::F32,
+    };
+
+    let mut scalar_session = Session::new(&model, opts).unwrap();
+    let mut neon_session = Session::new(&model, opts).unwrap();
+    let mut hook = NoHook;
+
+    scalar_session
+        .prefill(&[1, 2], &Scalar, &InlinePool, &mut hook)
+        .unwrap();
+    neon_session
+        .prefill(&[1, 2], &aarch64_backend, &InlinePool, &mut hook)
+        .unwrap();
+
+    let prefill_max_diff = scalar_session
+        .logits()
+        .iter()
+        .zip(neon_session.logits().iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(prefill_max_diff <= 1e-4, "prefill diff={prefill_max_diff}");
+    assert_eq!(
+        greedy_token(scalar_session.logits()),
+        greedy_token(neon_session.logits())
+    );
 }
 
 fn greedy_token(logits: &[f32]) -> u32 {

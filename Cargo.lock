@@ -11,6 +11,15 @@ name = "arm64-feature-policy"
 version = "0.1.0"
 
 [[package]]
+name = "backend-aarch64"
+version = "0.1.0"
+dependencies = [
+ "backend-scalar",
+ "compute",
+ "platform-api",
+]
+
+[[package]]
 name = "backend-api"
 version = "0.1.0"
 dependencies = [
@@ -30,7 +39,10 @@ name = "bmllm-qemu-memory-kernel"
 version = "0.1.0"
 dependencies = [
  "arm64-boot-contract",
+ "arm64-feature-policy",
+ "backend-aarch64",
  "backend-scalar",
+ "compute",
  "fdt-memory-map",
  "inference-core",
  "model-format",

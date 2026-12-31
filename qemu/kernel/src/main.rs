@@ -7,7 +7,12 @@ use alloc::vec::Vec;
 use arm64_boot_contract::{
     validate_primary_entry, BootObjects, PhysicalRange, PrimaryEntryRegisters,
 };
+use arm64_feature_policy::{
+    common_features, decode_features, select_backend_for_pool, Backend as PolicyBackend,
+};
+use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
+use compute::Backend as ComputeBackend;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::global_asm;
 use core::fmt::Write;
@@ -17,7 +22,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use fdt_memory_map::parse_memory_description;
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits};
-use platform_api::InlinePool;
+use platform_api::{CpuFeatures as PlatformCpuFeatures, InlinePool};
 use portable_runtime::MemoryPlan;
 use tokenizer::Tokenizer;
 
@@ -29,6 +34,7 @@ const UART_LCR_H: usize = 0x2c;
 const UART_CR: usize = 0x30;
 const MAX_FDT_BYTES: usize = 2 * 1024 * 1024;
 const HEAP_BYTES: u64 = 64 * 1024 * 1024;
+const PARITY_MAX_ABS_DIFF: f32 = 1e-4;
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
 struct BumpHeap {
@@ -282,6 +288,29 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
     }
     writeln!(&mut uart, "bounded heap exhaustion check=PASS").ok();
 
+    let (pfr0, isar0, isar1) = probe_cpu_id_registers();
+    let decoded_features = decode_features(pfr0, isar0, isar1);
+    writeln!(
+        &mut uart,
+        "cpu-id pfr0={pfr0:#x} isar0={isar0:#x} isar1={isar1:#x}"
+    )
+    .ok();
+    writeln!(
+        &mut uart,
+        "cpu-features neon={} fp16={} dotprod={} i8mm={} sve={}",
+        decoded_features.neon,
+        decoded_features.fp16,
+        decoded_features.dotprod,
+        decoded_features.i8mm,
+        decoded_features.sve
+    )
+    .ok();
+    writeln!(&mut uart, "CPU FEATURE DECODE PASS").ok();
+
+    let per_core = [decoded_features];
+    let pool_features = common_features(&per_core);
+    let selected_policy = select_backend_for_pool(&per_core);
+
     let gguf = match Gguf::parse(SYNTHETIC_GGUF, &Limits::default()) {
         Ok(gguf) => gguf,
         Err(_) => fail(&mut uart, "synthetic GGUF parse failed"),
@@ -300,43 +329,189 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         Ok(model) => model,
         Err(_) => fail(&mut uart, "synthetic model load failed"),
     };
-    let mut session = match Session::new(
-        &model,
+    let pool = InlinePool;
+    let scalar_outcome =
+        match run_synthetic_inference(&model, &tokenizer, first, second, &Scalar, &pool) {
+            Ok(outcome) => outcome,
+            Err(message) => fail(&mut uart, message),
+        };
+
+    let final_outcome = match selected_policy {
+        PolicyBackend::Aarch64Neon => {
+            let platform_features = PlatformCpuFeatures {
+                neon: pool_features.neon,
+                fp16: pool_features.fp16,
+                dotprod: pool_features.dotprod,
+                i8mm: pool_features.i8mm,
+                sve: pool_features.sve,
+            };
+            let neon_backend = Aarch64::new(platform_features);
+            let backend_name = neon_backend.name();
+            if !backend_name.starts_with("aarch64-neon") {
+                fail(&mut uart, "NEON policy selected non-NEON backend");
+            }
+            writeln!(&mut uart, "selected-backend={backend_name}").ok();
+            writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
+
+            let neon_outcome = match run_synthetic_inference(
+                &model,
+                &tokenizer,
+                first,
+                second,
+                &neon_backend,
+                &pool,
+            ) {
+                Ok(outcome) => outcome,
+                Err(message) => fail(&mut uart, message),
+            };
+            let Some(prefill_max_diff) =
+                max_abs_diff(&scalar_outcome.prefill_logits, &neon_outcome.prefill_logits)
+            else {
+                fail(
+                    &mut uart,
+                    "scalar-vs-neon prefill logits shape/finite mismatch",
+                );
+            };
+            let Some(decode_max_diff) =
+                max_abs_diff(&scalar_outcome.decode_logits, &neon_outcome.decode_logits)
+            else {
+                fail(
+                    &mut uart,
+                    "scalar-vs-neon decode logits shape/finite mismatch",
+                );
+            };
+            if prefill_max_diff > PARITY_MAX_ABS_DIFF || decode_max_diff > PARITY_MAX_ABS_DIFF {
+                fail(&mut uart, "scalar-vs-neon logits exceeded parity tolerance");
+            }
+            if neon_outcome.generated != scalar_outcome.generated
+                || neon_outcome.decoded != scalar_outcome.decoded
+            {
+                fail(&mut uart, "scalar-vs-neon generated token mismatch");
+            }
+            writeln!(
+                &mut uart,
+                "scalar-vs-neon parity prefill_max_diff={prefill_max_diff:.6e} decode_max_diff={decode_max_diff:.6e} token={} decoded={:?}",
+                neon_outcome.generated,
+                core::str::from_utf8(&neon_outcome.decoded).unwrap_or("<invalid utf8>")
+            )
+            .ok();
+            writeln!(&mut uart, "SCALAR VS NEON PARITY PASS").ok();
+            neon_outcome
+        }
+        PolicyBackend::Scalar => {
+            writeln!(&mut uart, "selected-backend=scalar").ok();
+            writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
+            writeln!(
+                &mut uart,
+                "scalar-vs-neon parity skipped (NEON not advertised on all workers)"
+            )
+            .ok();
+            scalar_outcome
+        }
+    };
+
+    writeln!(
+        &mut uart,
+        "synthetic inference prompt=[{first},{second}] generated={} decoded={:?}",
+        final_outcome.generated,
+        core::str::from_utf8(&final_outcome.decoded).unwrap_or("<invalid utf8>")
+    )
+    .ok();
+    writeln!(&mut uart, "BMLLM QEMU MEMORY CONTRACT PASS").ok();
+    park()
+}
+
+struct InferenceOutcome {
+    prefill_logits: Vec<f32>,
+    decode_logits: Vec<f32>,
+    generated: u32,
+    decoded: Vec<u8>,
+}
+
+fn probe_cpu_id_registers() -> (u64, u64, u64) {
+    let pfr0: u64;
+    let isar0: u64;
+    let isar1: u64;
+    // SAFETY: This image is restricted to QEMU virt EL1 boot where reading
+    // architected read-only ID_AA64* registers has no side effects.
+    unsafe {
+        core::arch::asm!(
+            "mrs {}, id_aa64pfr0_el1",
+            out(reg) pfr0,
+            options(nomem, nostack, preserves_flags),
+        );
+        core::arch::asm!(
+            "mrs {}, id_aa64isar0_el1",
+            out(reg) isar0,
+            options(nomem, nostack, preserves_flags),
+        );
+        core::arch::asm!(
+            "mrs {}, id_aa64isar1_el1",
+            out(reg) isar1,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    (pfr0, isar0, isar1)
+}
+
+fn run_synthetic_inference<B: ComputeBackend>(
+    model: &Model<'_>,
+    tokenizer: &Tokenizer,
+    first: u32,
+    second: u32,
+    backend: &B,
+    pool: &InlinePool,
+) -> Result<InferenceOutcome, &'static str> {
+    let mut session = Session::new(
+        model,
         SessionOptions {
             context_len: 8,
             max_bytes: 16 * 1024 * 1024,
             kv_type: KvType::F32,
         },
-    ) {
-        Ok(session) => session,
-        Err(_) => fail(&mut uart, "synthetic inference session failed"),
-    };
-    let backend = Scalar;
-    let pool = InlinePool;
+    )
+    .map_err(|_| "synthetic inference session failed")?;
     let mut hook = NoHook;
-    if session
-        .prefill(&[first, second], &backend, &pool, &mut hook)
-        .is_err()
-    {
-        fail(&mut uart, "synthetic prefill failed");
+    session
+        .prefill(&[first, second], backend, pool, &mut hook)
+        .map_err(|_| "synthetic prefill failed")?;
+    let prefill_logits = session.logits().to_vec();
+    if prefill_logits.is_empty() || !prefill_logits.iter().all(|v| v.is_finite()) {
+        return Err("synthetic prefill produced non-finite logits");
     }
-    let generated = greedy_token(session.logits());
-    if session
-        .decode(generated, &backend, &pool, &mut hook)
-        .is_err()
-    {
-        fail(&mut uart, "synthetic decode failed");
+    let generated = greedy_token(&prefill_logits);
+    session
+        .decode(generated, backend, pool, &mut hook)
+        .map_err(|_| "synthetic decode failed")?;
+    let decode_logits = session.logits().to_vec();
+    if decode_logits.is_empty() || !decode_logits.iter().all(|v| v.is_finite()) {
+        return Err("synthetic decode produced non-finite logits");
     }
     let mut decoded = Vec::new();
     tokenizer.decode(&[generated], &mut decoded);
-    writeln!(
-        &mut uart,
-        "synthetic inference prompt=[{first},{second}] generated={generated} decoded={:?}",
-        core::str::from_utf8(&decoded).unwrap_or("<invalid utf8>")
-    )
-    .ok();
-    writeln!(&mut uart, "BMLLM QEMU MEMORY CONTRACT PASS").ok();
-    park()
+    Ok(InferenceOutcome {
+        prefill_logits,
+        decode_logits,
+        generated,
+        decoded,
+    })
+}
+
+fn max_abs_diff(lhs: &[f32], rhs: &[f32]) -> Option<f32> {
+    if lhs.is_empty() || lhs.len() != rhs.len() {
+        return None;
+    }
+    let mut max_diff = 0.0f32;
+    for (&a, &b) in lhs.iter().zip(rhs.iter()) {
+        if !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        let diff = (a - b).abs();
+        if diff > max_diff {
+            max_diff = diff;
+        }
+    }
+    Some(max_diff)
 }
 
 fn greedy_token(logits: &[f32]) -> u32 {

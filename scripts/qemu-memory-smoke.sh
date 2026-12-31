@@ -37,6 +37,22 @@ if [[ "$qemu_status" -ne 0 && "$qemu_status" -ne 124 ]]; then
     echo "qemu-memory-smoke: QEMU exited with status $qemu_status" >&2
     exit "$qemu_status"
 fi
+if ! grep -q 'CPU FEATURE DECODE PASS' "$log"; then
+    echo "qemu-memory-smoke: CPU feature decode pass marker missing" >&2
+    exit 1
+fi
+if ! grep -q 'selected-backend=aarch64-neon' "$log"; then
+    echo "qemu-memory-smoke: expected aarch64-neon backend selection missing" >&2
+    exit 1
+fi
+if ! grep -q 'BACKEND SELECTION PASS' "$log"; then
+    echo "qemu-memory-smoke: backend selection pass marker missing" >&2
+    exit 1
+fi
+if ! grep -q 'SCALAR VS NEON PARITY PASS' "$log"; then
+    echo "qemu-memory-smoke: scalar-vs-neon parity pass marker missing" >&2
+    exit 1
+fi
 if ! grep -q 'BMLLM QEMU MEMORY CONTRACT PASS' "$log"; then
     echo "qemu-memory-smoke: pass marker missing" >&2
     exit 1

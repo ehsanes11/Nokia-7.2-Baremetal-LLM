@@ -17,9 +17,12 @@ required-features = ["baremetal"]
 
 [dependencies]
 arm64-boot-contract = { path = "../../crates/arm64-boot-contract" }
+arm64-feature-policy = { path = "../../crates/arm64-feature-policy" }
 fdt-memory-map = { path = "../../crates/fdt-memory-map" }
 portable-runtime = { path = "../../crates/portable-runtime" }
+backend-aarch64 = { path = "../../vendor/baremetal-llm-core/backends/aarch64" }
 backend-scalar = { path = "../../vendor/baremetal-llm-core/backends/scalar" }
+compute = { path = "../../vendor/baremetal-llm-core/crates/compute" }
 inference-core = { path = "../../vendor/baremetal-llm-core/crates/inference-core" }
 model-format = { path = "../../vendor/baremetal-llm-core/crates/model-format" }
 platform-api = { path = "../../vendor/baremetal-llm-core/crates/platform-api" }

@@ -44,12 +44,31 @@ pub const fn decode_features(pfr0: u64, isar0: u64, isar1: u64) -> CpuFeatures {
     }
 }
 
+/// Intersect features across every participating CPU.
+///
+/// An empty participant list returns all features disabled so callers fail
+/// closed instead of assuming capabilities for an unprobed worker set.
+pub fn common_features(per_core: &[CpuFeatures]) -> CpuFeatures {
+    let Some((&first, rest)) = per_core.split_first() else {
+        return CpuFeatures::default();
+    };
+    let mut common = first;
+    for features in rest {
+        common.neon &= features.neon;
+        common.fp16 &= features.fp16;
+        common.dotprod &= features.dotprod;
+        common.i8mm &= features.i8mm;
+        common.sve &= features.sve;
+    }
+    common
+}
+
 /// Enable the NEON backend only when every participating CPU advertises it.
 ///
 /// An empty or mixed/unknown participant list selects scalar. This avoids
 /// dispatching a NEON kernel to a worker whose capabilities were not proven.
 pub fn select_backend_for_pool(per_core: &[CpuFeatures]) -> Backend {
-    if !per_core.is_empty() && per_core.iter().all(|features| features.neon) {
+    if common_features(per_core).neon {
         Backend::Aarch64Neon
     } else {
         Backend::Scalar
@@ -127,5 +146,36 @@ mod tests {
             },
         ];
         assert_eq!(select_backend_for_pool(&all_neon), Backend::Aarch64Neon);
+    }
+
+    #[test]
+    fn intersects_features_conservatively_across_workers() {
+        assert_eq!(common_features(&[]), CpuFeatures::default());
+        let mixed = [
+            CpuFeatures {
+                neon: true,
+                fp16: true,
+                dotprod: true,
+                i8mm: false,
+                sve: false,
+            },
+            CpuFeatures {
+                neon: true,
+                fp16: false,
+                dotprod: true,
+                i8mm: true,
+                sve: true,
+            },
+        ];
+        assert_eq!(
+            common_features(&mixed),
+            CpuFeatures {
+                neon: true,
+                fp16: false,
+                dotprod: true,
+                i8mm: false,
+                sve: false,
+            }
+        );
     }
 }
