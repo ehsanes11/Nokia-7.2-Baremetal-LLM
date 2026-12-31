@@ -1,8 +1,8 @@
 # Project status
 
-**Current phase:** All 5 Nokia 7.2 hardware gates **CLOSED** via live RAM-only bare-metal `nokia-probe` boot on physical SDM660 silicon; building and validating `platform/nokia-llm` for physical Nokia 7.2 bare-metal LLM inference
+**Current phase:** **FIRST REAL BARE-METAL LLM INFERENCE ACHIEVED ON PHYSICAL NOKIA 7.2 (SDM660)** — `stories15M-q4_0.gguf` generated 64 tokens live on-screen at **`51.83 tok/s` decode / `152.42 tok/s` prefill** with EL1 MMU+caches ON, Bank 1 heap, 8/8 determinism, and zero-leak reclamation; scaling next to `SmolLM2-135M-Instruct-Q4_0.gguf`
 
-**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **first bare-metal AArch64 Rust execution on physical Nokia 7.2 (`platform/nokia-probe`) verified** with live `Xrgb8888` `1080×2340` `stride=4320` framebuffer output, `CurrentEL=1` (`M=0 C=0 I=0`), live FDT at `x0=0x83200000`, and `aarch64-neon` policy selection
+**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **physical Nokia 7.2 bare-metal LLM inference (`platform/nokia-llm` + `stories15M-q4_0.gguf`) verified live on SDM660 silicon (`51.83 tok/s` decode, `152.42 tok/s` prefill)**
 
 **Last updated:** 2026-12-31
 
@@ -53,11 +53,15 @@
   - Verified live ABL handoff state: `CurrentEL=1 (raw=0x4)`, `M=0 C=0 I=0`, `SCTLR_EL1=0x0000000000c00800`, `MAIR_EL1=0x00000000ffbb4400`, `TCR_EL1=0x000000018080351f`, `x0=0x83200000`, `x1=x2=x3=0`.
   - Verified live CPU registers on boot core: `MIDR_EL1=0x51af8014` (`imp=0x51 part=0x801 r10p4`), `PFR0=0x0000000001002222`, `ISAR0=0x0000000000011120`, `ISAR1=0x0`, `neon=1 fp16=0 dotprod=0 i8mm=0 sve=0` → `policy_backend=aarch64-neon`.
   - Verified live ABL FDT (`totalsize=410,052 B`): `RAM[0]=0x8000_0000..0x1_0000_0000` (2048 MiB), `RAM[1]=0x1_0000_0000..0x1_fd8c_0000` (4056 MiB), `/memreserve/ count=0`, `static /reserved-memory=9` (`0x8560_0000..0x9f80_0000`), `shared-dma-pool(reusable)=5` (172 MiB), `other unresolved dynamic=0`, `/chosen initrd=none`.
-- Added `platform/nokia-llm` targeting physical Nokia 7.2 (EL1 identity MMU with XPU-safe exclusion of static carveouts, Normal Non-Cacheable `splash_region@9d400000`, 64 MiB reclaiming `BoundedHeap` in upper Bank 1 `>= 0x1_0000_0000`, zero-copy ramdisk/initrd GGUF loading, `aarch64-neon` multi-token generation with `CNTVCT_EL0` tok/s and zero-leak check rendered live via `fb-console`).
+- Added `platform/nokia-llm` targeting physical Nokia 7.2 (EL1 identity MMU with XPU-safe exclusion of static carveouts, Normal Non-Cacheable `splash_region@9d400000`, 104 px top camera-notch safe margin, dynamic 64/128 MiB reclaiming `BoundedHeap` in upper Bank 1 `>= 0x1_0000_0000`, zero-copy ramdisk/initrd GGUF loading, `aarch64-neon` 64-token streaming generation with `CNTVCT_EL0` tok/s, determinism, and zero-leak check rendered live via `fb-console`).
+- **Executed bare-metal LLM inference on physical Nokia 7.2 (`DDV_sprout`, SDM660) via non-destructive RAM-only `fastboot boot tmp/nokia-llm-boot.img` (`stories15M-q4_0.gguf`, 19,077,344 B zero-copy initrd at `0x8340_0000`):**
+  - Generated 64 exact tokens live in green on the physical `1080×2340` display (`MMU+CACHE ON: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x100000000 size=64 MiB`).
+  - Measured on physical Kryo 260 boot core (`CNTFRQ=19,200,000 Hz`, single-core `aarch64-neon`): **prefill `152.42 tok/s`** (`6.5 ms/tok`, 5 tok in `32,802 us`), **decode `51.83 tok/s`** (`19.2 ms/tok`, 63 tok in `1,215,323 us`), model load `54,111 us`.
+  - Heap & determinism: `peak_live=3,592,143 B`, `peak_blk=4,539,232 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS`.
 
 ## Active work
 
-- Run first RAM-only `fastboot boot tmp/nokia-llm-boot.img` on physical Nokia 7.2 (`stories15M-q4_0.gguf` via ramdisk) and record measured physical SDM660 tokens/sec, peak heap, and zero-leak reclamation.
+- Run RAM-only `fastboot boot tmp/nokia-smollm2-135m-boot.img` (`SmolLM2-135M-Instruct-Q4_0.gguf`, 91,893,088 B, 128 MiB Bank 1 heap, 104 px top notch margin) on physical Nokia 7.2 and record measured 135M silicon tok/s and heap metrics.
 
 ## Test and validation results
 
@@ -105,6 +109,11 @@
     - Host check: exact **10/10** GPT-2 BPE (`pre="smollm"`) tokenizer match vs. `smollm2-135m-q4_0.json` and 16/16 deterministic repeatability across sessions (note: checked-in `smollm2-135m-q4_0.json` is base SmolLM2-135M, so Instruct diverges after 6 shared tokens as expected).
     - QEMU (`-m 512M`, `mapped_2m_blocks=256`, FDT-scaled `154,664,960 B` heap): 16/16 exact Scalar-vs-NEON tokens (`Once upon a time, I was a young man, a young man with a passion for the outdoors`), `prefill_max_diff=4.950595e-1`, `decode_max_diff=8.382468e-1`, NEON **`1.77 tok/s`** decode (`2.44 tok/s` prefill) vs. Scalar `0.76 tok/s` (**2.33×**), peak live `13,228,011 B` (`14,716,640 B` block), reclaimed cleanly to `3,179,467 B` (`free_blocks=1`, `allocs=50,142`, `deallocs=875`).
 - **Physical Nokia 7.2 (`DDV_sprout`) first bare-metal Rust execution (2026-12-31, RAM-only `fastboot boot`):** **PASSED** (`platform/nokia-probe` rendered full-color `Xrgb8888` `stride=4320` report onto `splash_region@9d400000` and parked cleanly in `wfe`; untouched Android recovered cleanly on power reset).
+- **Physical Nokia 7.2 (`DDV_sprout`, SDM660) bare-metal LLM inference (`platform/nokia-llm` + `stories15M-q4_0.gguf`, 2026-12-31, RAM-only `fastboot boot`):** **PASSED** on first try:
+  - Boot & MMU: `IMG base=0x8008_0000 relocs=1585`, `ENTRY EL=1 SCTLR=0xc00800`, `FDT=410,128 B` (`ram_banks=2`, `static_res=9`, `cma_pools=5`), `MIDR=0x51af8014` → `aarch64-neon`, `MMU+CACHE ON: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`.
+  - Memory & model: `HEAP base=0x1_0000_0000 size=64 MiB` (Bank 1, `bounds=PASS`), `INITRD base=0x8340_0000 size=19,077,344 B` (zero-copy GGUF), `vocab=32000 layers=6 dim=288 load=54,111 us`.
+  - Performance (`CNTFRQ=19,200,000 Hz`, single-core `aarch64-neon`): **prefill `152.42 tok/s`** (`6.5 ms/tok`, 5 tok in `32,802 us`), **decode `51.83 tok/s`** (`19.2 ms/tok`, 63 tok in `1,215,323 us`, **3.46× faster** than QEMU `virt` software emulation).
+  - Integrity: 64 exact tokens rendered live on screen, `peak_live=3,592,143 B`, `peak_blk=4,539,232 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS`.
 
 ## Nokia 7.2 Hardware-Gate Checklist (ALL 5 GATES CLOSED — 2026-12-31)
 

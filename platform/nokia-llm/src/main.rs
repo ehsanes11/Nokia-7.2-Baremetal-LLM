@@ -33,7 +33,7 @@ use fb_console::{Color, FbConsole, FramebufferSpec, PixelFormat};
 use fdt_memory_map::{parse_memory_description_with_policy, DynamicReservationPolicy};
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits};
-use nokia_llm::heap::{select_upper_bank_heap, BoundedHeap};
+use nokia_llm::heap::{recommended_heap_bytes, select_upper_bank_heap, BoundedHeap};
 use nokia_llm::mmu::{enable_el1_mmu_and_caches, NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK};
 use nokia_llm::timer::{read_cntfrq_el0, read_cntvct_el0, ticks_to_us};
 use platform_api::InlinePool;
@@ -45,15 +45,16 @@ use tokenizer::Tokenizer;
 
 const FB_WIDTH: usize = 1080;
 const FB_HEIGHT: usize = 2340;
+const FB_TOP_MARGIN_PX: usize = 104; // clears Nokia 7.2 teardrop camera notch
 const FB_STRIDE: usize = FB_WIDTH * 4; // verified tight 4320 bytes/row
 const FB_BYTES: usize = FB_STRIDE * FB_HEIGHT;
-const FB_SCALE: usize = 2; // 67 cols x 73 rows
+const FB_TOP_MARGIN_BYTES: usize = FB_TOP_MARGIN_PX * FB_STRIDE;
+const FB_SCALE: usize = 2; // 67 cols x 69 rows below notch margin
 const MAX_FDT_BYTES: usize = 4 * 1024 * 1024;
 const FDT_MAGIC: u32 = 0xd00d_feed;
-const HEAP_BYTES: u64 = 64 * 1024 * 1024;
 const PROMPT_TEXT: &str = "Once upon a time";
 const GENERATE_TOKENS: usize = 64; // prefill + 63 decode steps
-const VERIFY_DECODE_STEPS: usize = 7; // 8 tokens for Session 2 determinism/reclaim check
+const VERIFY_DECODE_STEPS: usize = 7; // 8 tokens for determinism & zero-leak check
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
 #[global_allocator]
@@ -239,16 +240,21 @@ pub extern "C" fn rust_main(
     // `0x9d40_0000` (`1080×2340`, `Xrgb8888`, tight `stride = 4320`, 10,108,800 B
     // strictly inside 35 MiB `splash_region@9d400000`).
     let fb_slice = unsafe { core::slice::from_raw_parts_mut(NOKIA_FB_BASE as *mut u8, FB_BYTES) };
+    // Clear the top camera-notch safe margin strip to black (`Xrgb8888` opaque black).
+    for px in fb_slice[..FB_TOP_MARGIN_BYTES].chunks_exact_mut(4) {
+        px.copy_from_slice(&[0, 0, 0, 0xFF]);
+    }
     let spec = FramebufferSpec {
         width: FB_WIDTH,
-        height: FB_HEIGHT,
+        height: FB_HEIGHT - FB_TOP_MARGIN_PX,
         stride_bytes: FB_STRIDE,
         format: PixelFormat::Xrgb8888,
     };
-    let mut console = match FbConsole::with_scale(fb_slice, spec, FB_SCALE) {
-        Ok(c) => c,
-        Err(_) => park(),
-    };
+    let mut console =
+        match FbConsole::with_scale(&mut fb_slice[FB_TOP_MARGIN_BYTES..], spec, FB_SCALE) {
+            Ok(c) => c,
+            Err(_) => park(),
+        };
     console.set_colors(Color::GREEN, Color::BLACK);
     console.clear();
     writeln!(
@@ -344,12 +350,13 @@ pub extern "C" fn rust_main(
     .ok();
     flush_fb_barrier();
 
-    // 5. Plan free RAM and initialize 64 MiB BoundedHeap strictly in upper Bank 1.
+    // 5. Plan free RAM and initialize scaled 64/128 MiB BoundedHeap strictly in upper Bank 1.
     let objects = BootObjects {
         kernel_image: PhysicalRange::new(image_base, image_size),
         fdt_blob: PhysicalRange::new(fdt_ptr as u64, fdt_size as u64),
     };
     let initrd_opt = desc.initrd();
+    let heap_bytes = recommended_heap_bytes(initrd_opt.map(|ir| ir.size));
     let mut extra_buf = [Reservation::unresolved(ReservationKind::Firmware); 1];
     let extra_slice: &[Reservation] = if let Some(ir) = initrd_opt {
         extra_buf[0] = Reservation::resolved(ReservationKind::Firmware, ir);
@@ -366,8 +373,8 @@ pub extern "C" fn rust_main(
         Ok(p) => p,
         Err(_) => fail(&mut console, "MemoryPlan rejected live FDT"),
     };
-    let Some(heap_range) = select_upper_bank_heap(plan.regions(), HEAP_BYTES) else {
-        fail(&mut console, "no 64 MiB extent available in upper Bank 1");
+    let Some(heap_range) = select_upper_bank_heap(plan.regions(), heap_bytes) else {
+        fail(&mut console, "no heap extent available in upper Bank 1");
     };
     // SAFETY: `heap_range` is 2 MiB-aligned inside upper Bank 1 (`>= 0x1_0000_0000`),
     // excluded from all reservations/boot objects, and mapped Normal WB-WA.
@@ -399,6 +406,13 @@ pub extern "C" fn rust_main(
             let Ok(ir_end) = ir.end() else {
                 fail(&mut console, "initrd range overflow");
             };
+            writeln!(
+                &mut console,
+                "INITRD: {:#x}..{:#x} ({} B)",
+                ir.base, ir_end, ir.size
+            )
+            .ok();
+            flush_fb_barrier();
             let inside_ram = desc
                 .ram()
                 .iter()
@@ -408,17 +422,11 @@ pub extern "C" fn rust_main(
                     .is_some_and(|rr| rr.end().is_ok_and(|re| ir.base < re && rr.base < ir_end))
             });
             if !inside_ram || overlaps_res {
-                fail(&mut console, "initrd lies outside safe mapped RAM");
+                fail(&mut console, "initrd overlaps reserved or unmapped RAM");
             }
             let Ok(len) = usize::try_from(ir.size) else {
                 fail(&mut console, "initrd size overflows usize");
             };
-            writeln!(
-                &mut console,
-                "INITRD: base={:#x} size={} B (zero-copy GGUF)",
-                ir.base, ir.size
-            )
-            .ok();
             // SAFETY: Verified inside non-reserved mapped RAM and excluded from HEAP.
             (
                 unsafe { core::slice::from_raw_parts(ir.base as *const u8, len) },
@@ -483,7 +491,7 @@ pub extern "C" fn rust_main(
     let pool = InlinePool;
     let session_opts = SessionOptions {
         context_len: 128,
-        max_bytes: HEAP_BYTES / 2,
+        max_bytes: heap_bytes / 2,
         kv_type: KvType::F32,
     };
     let baseline = HEAP.telemetry();
@@ -508,7 +516,8 @@ pub extern "C" fn rust_main(
 
     let gen_count = if is_real_model { GENERATE_TOKENS } else { 8 };
     let decode_steps = gen_count - 1;
-    let mut first_run_tokens = Vec::with_capacity(gen_count);
+    let mut first_run_tokens = [0u32; GENERATE_TOKENS];
+    let mut first_run_len = 0usize;
 
     HEAP.reset_peak_to_live();
     let (prefill_ticks, decode_ticks_total, s1_peak_live, s1_peak_block) = {
@@ -532,11 +541,12 @@ pub extern "C" fn rust_main(
         let Some(mut next_tok) = greedy_token(session.logits()) else {
             fail(&mut console, "non-finite prefill logits");
         };
-        first_run_tokens.push(next_tok);
+        first_run_tokens[first_run_len] = next_tok;
+        first_run_len += 1;
 
         let mut decoded = Vec::new();
         let mut printed_bytes = 0usize;
-        tokenizer.decode(&first_run_tokens, &mut decoded);
+        tokenizer.decode(&first_run_tokens[..first_run_len], &mut decoded);
         if decoded.len() > printed_bytes {
             if let Ok(s) = core::str::from_utf8(&decoded[printed_bytes..]) {
                 write!(&mut console, "{s}").ok();
@@ -561,10 +571,11 @@ pub extern "C" fn rust_main(
                 fail(&mut console, "non-finite decode logits");
             };
             next_tok = tok;
-            first_run_tokens.push(next_tok);
+            first_run_tokens[first_run_len] = next_tok;
+            first_run_len += 1;
 
             decoded.clear();
-            tokenizer.decode(&first_run_tokens, &mut decoded);
+            tokenizer.decode(&first_run_tokens[..first_run_len], &mut decoded);
             if decoded.len() > printed_bytes {
                 if let Ok(s) = core::str::from_utf8(&decoded[printed_bytes..]) {
                     write!(&mut console, "{s}").ok();
@@ -583,13 +594,16 @@ pub extern "C" fn rust_main(
         )
     };
 
-    // 9. Session 2: Determinism & zero-leak reclamation verification.
+    // 9. Determinism & 2-session zero-leak reclamation check (zero extra heap from stack token array).
     let verify_steps = VERIFY_DECODE_STEPS.min(decode_steps);
     let verify_count = verify_steps + 1;
     let prompt_len = prompt_tokens.len() as u64;
-    let det_ok = {
+    let reclaim_base = HEAP.telemetry();
+
+    HEAP.reset_peak_to_live();
+    let (r1_pl, r1_pb, det_ok) = {
         let mut clock = read_cntvct_el0;
-        let run2 = match run_bounded_session_selected(
+        let run1 = match run_bounded_session_selected(
             &model,
             &tokenizer,
             session_opts,
@@ -600,33 +614,12 @@ pub extern "C" fn rust_main(
             &mut clock,
         ) {
             Ok(r) => r,
-            Err(_) => fail(&mut console, "Session 2 determinism check failed"),
+            Err(_) => fail(&mut console, "Reclaim session 1 failed"),
         };
-        run2.generated_tokens.as_slice() == &first_run_tokens[..run2.generated_tokens.len()]
-    };
-    drop(first_run_tokens);
-
-    // Run a clean 2-session reclamation pair (identical options) for strict zero-leak verification.
-    let reclaim_base = HEAP.telemetry();
-    HEAP.reset_peak_to_live();
-    let (r1_pl, r1_pb) = {
-        let mut clock = read_cntvct_el0;
-        if run_bounded_session_selected(
-            &model,
-            &tokenizer,
-            session_opts,
-            &prompt_tokens,
-            verify_steps,
-            &selected_backend,
-            &pool,
-            &mut clock,
-        )
-        .is_err()
-        {
-            fail(&mut console, "Reclaim session 1 failed");
-        }
+        let matches =
+            run1.generated_tokens.as_slice() == &first_run_tokens[..run1.generated_tokens.len()];
         let p = HEAP.telemetry();
-        (p.peak_live_bytes, p.peak_block_bytes)
+        (p.peak_live_bytes, p.peak_block_bytes, matches)
     };
     let r_after1 = HEAP.telemetry();
     HEAP.reset_peak_to_live();
@@ -651,7 +644,7 @@ pub extern "C" fn rust_main(
     };
     let r_after2 = HEAP.telemetry();
     let reclaim_res = verify_reclamation_cycle(
-        reclaim_base,
+        baseline,
         reclaim_base,
         r_after1,
         r1_pl,

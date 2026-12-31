@@ -252,3 +252,23 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
   - XPU-safe EL1 identity MMU (`platform/nokia-llm/src/mmu.rs`): maps safe Bank 0 + Bank 1 2 MiB blocks as Normal WB-WA Inner-Shareable, maps `splash_region@9d40_0000..0x9de0_0000` (10 MiB active framebuffer) as Normal Non-Cacheable (`MAIR Attr2 = 0x44`) so screen updates appear live without XPU exposure, and leaves all other static `/reserved-memory` carveouts (`0x8560_0000..0x9f80_0000`) and low MMIO (`< 0x8000_0000`) completely unmapped (`0`).
   - Live FDT planning with `IgnoreReusableSharedDmaPool` (failing closed on any unknown dynamic reservation) and a 64 MiB reclaiming `BoundedHeap` placed strictly inside upper Bank 1 (`>= 0x1_0000_0000`).
   - Zero-copy GGUF loading from ABL `/chosen/linux,initrd-{start,end}` (packed with `models/stories15M-q4_0.gguf` as ramdisk) with `aarch64-neon` 64-token generation, `CNTFRQ_EL0`/`CNTVCT_EL0` tok/s telemetry, peak heap, and zero-leak reclamation check rendered directly to the Nokia 7.2 screen.
+
+
+## 2026-12-31 — first bare-metal LLM inference on physical Nokia 7.2 (`stories15M-q4_0.gguf` @ 51.83 tok/s) & `SmolLM2-135M` prep
+
+### Verified on Physical Nokia 7.2 (`DDV_sprout`, SDM660) — RAM-Only `fastboot boot tmp/nokia-llm-boot.img`
+
+- Booted `platform/nokia-llm` on the first try with zero crashes and generated all 64 exact tokens of `stories15M-q4_0.gguf` live in green on the physical `1080×2340` display:
+  - `IMG: base=0x80080000 relocs=1585`, `ENTRY: EL=1 SCTLR=0xc00800`, `FDT: 410128 B, ram_banks=2, static_res=9, cma_pools=5`, `CPU: MIDR=0x51af8014 neon=1 backend=aarch64-neon`.
+  - `MMU+CACHE ON: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`.
+  - `HEAP: base=0x100000000 size=64 MiB (Bank 1, bounds=PASS)`, `INITRD: base=0x83400000 size=19077344 B (zero-copy GGUF)`, `MODEL: vocab=32000 layers=6 dim=288 load=54111 us`.
+  - `CNTFRQ: 19200000 Hz`, **`PREFILL: 152.42 tok/s (6.5 ms/tok, 5 tok, 32802 us)`**, **`DECODE: 51.83 tok/s (19.2 ms/tok, 63 tok, 1215323 us)`**.
+  - `HEAP: peak_live=3592143 B peak_blk=4539232 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS`.
+
+### Implemented
+
+- Recorded verified physical silicon benchmark results in `docs/PROJECT_STATUS.md`, `docs/hardware.md`, and this log.
+- Updated `platform/nokia-llm`:
+  - Added a 104 px top safe margin (`FB_TOP_MARGIN_PX = 104`, cleared to black before binding `FbConsole` to the remaining `1080×2236` viewport) so the first text line cleanly clears the Nokia 7.2 teardrop camera notch.
+  - Scaled upper Bank 1 `BoundedHeap` size cleanly (`64 MiB` for models `<= 32 MiB`, `128 MiB` for larger models such as `SmolLM2-135M-Instruct-Q4_0.gguf`), kept `first_run_tokens` on the stack so determinism and reclamation reuse the same 2 sessions, and printed `INITRD` address/range before safety checks for clear diagnostics.
+- Packed and binary-verified `tmp/nokia-smollm2-135m-boot.img` (`models/SmolLM2-135M-Instruct-Q4_0.gguf` ramdisk + `tmp/nokia-appended.dtb` + Gate 4 `mkbootimg` parameters; gitignored).

@@ -11,6 +11,20 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Start of Nokia 7.2's reservation-free upper RAM bank (`RAM[1]`).
 pub const UPPER_BANK_BASE: u64 = 0x1_0000_0000;
+/// Threshold above which `nokia-llm` allocates a 128 MiB Bank 1 heap instead of 64 MiB.
+pub const LARGE_MODEL_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+/// Default heap size for small models (`<= 32 MiB`, e.g. `stories15M-q4_0`).
+pub const SMALL_MODEL_HEAP_BYTES: u64 = 64 * 1024 * 1024;
+/// Scaled heap size for larger models (`> 32 MiB`, e.g. `SmolLM2-135M-Instruct-Q4_0`).
+pub const LARGE_MODEL_HEAP_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Choose a bounded Bank 1 heap capacity based on the detected initrd GGUF size.
+pub const fn recommended_heap_bytes(initrd_size: Option<u64>) -> u64 {
+    match initrd_size {
+        Some(sz) if sz > LARGE_MODEL_THRESHOLD_BYTES => LARGE_MODEL_HEAP_BYTES,
+        _ => SMALL_MODEL_HEAP_BYTES,
+    }
+}
 
 /// Select a 2 MiB-aligned arena of `heap_bytes` strictly inside upper Bank 1
 /// (`>= 0x1_0000_0000`) and strictly within the whole-2 MiB-mapped ceiling of
@@ -462,8 +476,26 @@ mod tests {
             PhysicalRange::new(0x9f80_0000, 0x6080_0000),
             PhysicalRange::new(0x1_0000_0000, 0xfd8c_0000),
         ];
-        let heap = select_upper_bank_heap(&free, 64 * 1024 * 1024).unwrap();
-        assert_eq!(heap, PhysicalRange::new(0x1_0000_0000, 64 * 1024 * 1024));
+        let heap = select_upper_bank_heap(&free, SMALL_MODEL_HEAP_BYTES).unwrap();
+        assert_eq!(
+            heap,
+            PhysicalRange::new(0x1_0000_0000, SMALL_MODEL_HEAP_BYTES)
+        );
+
+        let large_heap = select_upper_bank_heap(&free, LARGE_MODEL_HEAP_BYTES).unwrap();
+        assert_eq!(
+            large_heap,
+            PhysicalRange::new(0x1_0000_0000, LARGE_MODEL_HEAP_BYTES)
+        );
+        assert_eq!(recommended_heap_bytes(None), SMALL_MODEL_HEAP_BYTES);
+        assert_eq!(
+            recommended_heap_bytes(Some(19_077_344)),
+            SMALL_MODEL_HEAP_BYTES
+        );
+        assert_eq!(
+            recommended_heap_bytes(Some(91_893_088)),
+            LARGE_MODEL_HEAP_BYTES
+        );
 
         // Reject if only Bank 0 is available.
         let bank0_only = [PhysicalRange::new(0x9f80_0000, 0x6080_0000)];

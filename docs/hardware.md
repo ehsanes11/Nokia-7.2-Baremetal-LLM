@@ -128,3 +128,20 @@ Verified directly on physical Nokia 7.2 silicon via non-destructive RAM-only `fa
 | Boot-core CPU ID & features | `MIDR_EL1=0x51af8014` (`imp=0x51 part=0x801 r10p4`), `PFR0=0x0000000001002222`, `ISAR0=0x0000000000011120`, `ISAR1=0x0` → `neon=1`, `fp16=dotprod=i8mm=sve=0`, `policy_backend=aarch64-neon` | VERIFIED |
 | ABL continuous-splash framebuffer | `0x9d40_0000` (`splash_region@9d400000`, 35 MiB), `1080×2340`, **`Xrgb8888` (32 bpp)**, **tight `stride = 4320` bytes/row** (confirmed via pure RED/GREEN/BLUE/WHITE calibration bars; `stride=4352` produced an exact +8 px/row slant) | VERIFIED |
 | Live ABL FDT memory & reservations | `totalsize=410,052 B`, `RAM[0]=0x8000_0000..0x1_0000_0000` (2048 MiB), `RAM[1]=0x1_0000_0000..0x1_fd8c_0000` (4056 MiB), `/memreserve/ count=0`, `static /reserved-memory=9` (`0x8560_0000..0x9f80_0000`), `shared-dma-pool(reusable)=5` (172 MiB), `other unresolved dynamic=0` | VERIFIED |
+
+
+## Bare-metal LLM inference verification on physical silicon — 2026-12-31 (`platform/nokia-llm`)
+
+Executed `models/stories15M-q4_0.gguf` (`19,077,344` bytes, `Q4_0`, 6 layers, dim 288, vocab 32,000) directly on physical Nokia 7.2 (`DDV_sprout`, SDM660) via non-destructive RAM-only `fastboot boot tmp/nokia-llm-boot.img`:
+
+| Metric | Verified physical silicon measurement |
+|---|---|
+| Image & entry | `base=0x8008_0000`, `relocs=1585`, `EL=1`, `SCTLR=0xc00800`, `MIDR=0x51af8014` (`neon=1`, `aarch64-neon`) |
+| Live FDT & zero-copy initrd | `FDT=410,128 B` (`ram_banks=2`, `static_res=9`, `cma_pools=5`), `INITRD base=0x8340_0000 size=19,077,344 B` |
+| XPU-safe EL1 MMU + caches | `sctlr=0xc01805`, `wb_2m=2923` (Normal WB-WA), `fb_nc_2m=5` (Normal Non-Cacheable splash), `skip_res=124` (unmapped carveouts) |
+| Upper Bank 1 heap | `base=0x1_0000_0000`, `size=64 MiB`, `bounds=PASS`, `peak_live=3,592,143 B`, `peak_blk=4,539,232 B` |
+| Generic timer (`CNTFRQ_EL0`) | `19,200,000 Hz` (19.2 MHz Qualcomm XO timer) |
+| Model load (`Gguf` + `Tokenizer` + `Model`) | `54,111 us` (`54.1 ms`) |
+| **Prefill throughput** | **`152.42 tok/s`** (`6.5 ms/tok`, 5 tokens in `32,802 us`) |
+| **Decode throughput (single-core NEON)** | **`51.83 tok/s`** (`19.2 ms/tok`, 63 tokens in `1,215,323 us`) |
+| Reclamation & determinism | `base=1,294,495`, `after1=1,294,495`, `after2=1,294,495`, `free_blks=1`, `ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS` |
