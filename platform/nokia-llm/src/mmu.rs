@@ -111,6 +111,7 @@ pub struct MmuReport {
     pub el: u64,
     pub mair_el1: u64,
     pub tcr_el1: u64,
+    pub ttbr0_el1: u64,
     pub sctlr_el1: u64,
     pub stats: MmuStats,
 }
@@ -345,9 +346,61 @@ pub unsafe fn enable_el1_mmu_and_caches(
         el,
         mair_el1: MAIR_EL1_VALUE,
         tcr_el1: tcr,
+        ttbr0_el1: ttbr0,
         sctlr_el1: sctlr_after,
         stats,
     })
+}
+
+/// Clean a memory range `[base, base + len)` from D-cache to Point of Coherency
+/// (`dc cvac` + `dsb sy`) so secondary cores starting with MMU/D-cache OFF read
+/// up-to-date boot arguments and page tables from DRAM.
+///
+/// # Safety
+/// Caller must ensure `[base, base + len)` is mapped readable memory.
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn clean_dcache_to_poc(base: usize, len: usize) {
+    use core::arch::asm;
+
+    let ctr_el0: u64;
+    // SAFETY: `CTR_EL0` is readable at EL1 with no side effects.
+    unsafe {
+        asm!("mrs {}, ctr_el0", out(reg) ctr_el0, options(nomem, nostack, preserves_flags));
+    }
+    let dminline_log2_words = ((ctr_el0 >> 16) & 0xf) as usize;
+    let line_bytes = 4usize << dminline_log2_words;
+    let start = base & !(line_bytes - 1);
+    let end = base.saturating_add(len);
+    let mut addr = start;
+    while addr < end {
+        // SAFETY: Caller guarantees `[base, base + len)` is mapped memory.
+        unsafe {
+            asm!("dc cvac, {}", in(reg) addr, options(nostack, preserves_flags));
+        }
+        addr = addr.saturating_add(line_bytes);
+    }
+    // SAFETY: Ensure all cache line cleans reach PoC before PSCI CPU_ON.
+    unsafe {
+        asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
+/// Clean the static EL1 identity page tables to Point of Coherency before
+/// starting secondary CPUs.
+///
+/// # Safety
+/// Must be called after `enable_el1_mmu_and_caches` has populated `PAGE_TABLES`.
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn clean_page_tables_to_poc() {
+    use core::mem::size_of;
+    use core::ptr::addr_of;
+    // SAFETY: `PAGE_TABLES` is mapped Normal WB-WA in our identity map.
+    unsafe {
+        clean_dcache_to_poc(
+            addr_of!(PAGE_TABLES) as usize,
+            size_of::<IdentityPageTables>(),
+        );
+    }
 }
 
 #[cfg(test)]

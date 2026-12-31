@@ -272,3 +272,24 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
   - Added a 104 px top safe margin (`FB_TOP_MARGIN_PX = 104`, cleared to black before binding `FbConsole` to the remaining `1080×2236` viewport) so the first text line cleanly clears the Nokia 7.2 teardrop camera notch.
   - Scaled upper Bank 1 `BoundedHeap` size cleanly (`64 MiB` for models `<= 32 MiB`, `128 MiB` for larger models such as `SmolLM2-135M-Instruct-Q4_0.gguf`), kept `first_run_tokens` on the stack so determinism and reclamation reuse the same 2 sessions, and printed `INITRD` address/range before safety checks for clear diagnostics.
 - Packed and binary-verified `tmp/nokia-smollm2-135m-boot.img` (`models/SmolLM2-135M-Instruct-Q4_0.gguf` ramdisk + `tmp/nokia-appended.dtb` + Gate 4 `mkbootimg` parameters; gitignored).
+
+
+## 2026-12-31 — ABL ramdisk-slot investigation (`SmolLM2-135M`) & `--base 0x80000000` diagnostic boot image
+
+### Observed on Physical Nokia 7.2 (RAM-only `fastboot boot`)
+
+- Both `tmp/nokia-smollm2-135m-boot.img` (`--base 0x00000000 --ramdisk_offset 0x01000000`) and `tmp/nokia-smollm2-135m-a400-boot.img` (`--base 0x00000000 --ramdisk_offset 0x24000000`) transferred cleanly (`OKAY`) and stayed on the `android one` splash screen (non-destructive, recovered cleanly to Android). This confirms that under `--base 0x00000000` ABL either ignores relative `--ramdisk_offset` and forces `0x8340_0000` (34 MiB window before `wlan_msa_guard@85600000`) or enforces a ramdisk size/slot cap below ~90 MiB.
+- Packed diagnostic `tmp/nokia-llm-base80-boot.img` using known-working `stories15M-q4_0.gguf` (19 MiB) with `--base 0x80000000 --kernel_offset 0x00008000 --ramdisk_offset 0x24000000 --tags_offset 0x00000100` (`ramdisk_load_address=0xa4000000`) so the live `INITRD:` line directly reveals whether ABL honors absolute physical ramdisk addresses or hardcodes `0x8340_0000`.
+
+
+## 2026-12-31 — ABL `--base 0x80000000` rejection confirmed & PSCI 1.0 SMP `WorkerPool` implemented
+
+### Observed on Physical Nokia 7.2
+
+- `fastboot boot tmp/nokia-llm-base80-boot.img` (`--base 0x80000000`) returned `Booting FAILED (Status read failed (No such device))`, confirming Nokia 7.2 ABL strictly requires `--base 0x00000000` (`kernel_addr=0x00008000`, `tags_addr=0x00000100`) and fixes the `fastboot boot` initrd window at `0x8340_0000..0x8560_0000` (~34 MiB max before `wlan_msa_guard@85600000`).
+
+### Implemented
+
+- Added `platform/nokia-llm/src/fdt_smp.rs` (`#![forbid(unsafe_code)]`): parses `/psci` (`compatible`, `method`) and depth-2 `/cpus/cpu@*` MPIDRs (`reg`, `enable-method = "psci"`) dynamically from the live `x0` FDT with host unit tests.
+- Added `platform/nokia-llm/src/smp.rs`: verifies `/psci/method == "smc"` and `PSCI_VERSION >= 1.0` (`smc #0`, `0x8400_0000`), cleans `SecondaryBootArgs` and page tables to PoC (`dc cvac; dsb sy`), brings up secondary cores via `PSCI_CPU_ON_64` (`0xC400_0003`) with dedicated 64 KiB stacks and `CNTVCT_EL0` timeout (failing gracefully to single-core if any core fails), collects per-core `MIDR_EL1` + ID registers for `FeatureGate::from_per_core`, and implements `platform_api::WorkerPool` using atomic epoch + work-stealing `fetch_add` + `wfe`/`sev` + completion counter (with multi-threaded host stress tests).
+- Updated `platform/nokia-llm/src/main.rs` to benchmark `stories15M-q4_0.gguf` across `1x Silver`, `4x Gold + 1x Silver` (all online Gold + primary), and `ALL online cores`, verifying identical generated story tokens and zero-leak reclamation on screen.

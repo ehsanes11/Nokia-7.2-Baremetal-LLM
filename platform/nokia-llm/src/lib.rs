@@ -9,7 +9,11 @@
 //! - Framebuffer: `0x9d40_0000` (`splash_region@9d400000`, 35 MiB), `1080×2340`,
 //!   `Xrgb8888`, tight `stride = 4320`
 //! - RAM: Bank 0 `0x8000_0000..0x1_0000_0000`, Bank 1 `0x1_0000_0000..0x1_fd8c_0000`
+//! - SMP: `/psci` (`arm,psci-1.0`, `method="smc"`) and `/cpus/cpu@*` MPIDRs
+//!   discovered dynamically from the live `x0` FDT.
 
+pub mod fdt_smp;
 pub mod heap;
 pub mod mmu;
+pub mod smp;
 pub mod timer;

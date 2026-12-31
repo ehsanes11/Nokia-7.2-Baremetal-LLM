@@ -61,7 +61,8 @@
 
 ## Active work
 
-- Run RAM-only `fastboot boot tmp/nokia-smollm2-135m-boot.img` (`SmolLM2-135M-Instruct-Q4_0.gguf`, 91,893,088 B, 128 MiB Bank 1 heap, 104 px top notch margin) on physical Nokia 7.2 and record measured 135M silicon tok/s and heap metrics.
+- Confirmed ABL ramdisk-slot boundary on physical Nokia 7.2: `--base 0x80000000` (`tmp/nokia-llm-base80-boot.img`) failed fastboot boot (`Booting FAILED (Status read failed)`), and both `--base 0x00000000` (`--ramdisk_offset 0x01000000` and `0x24000000`) attempts with `SmolLM2-135M-Instruct-Q4_0.gguf` (91.89 MiB) stayed on splash. Nokia 7.2 ABL strictly requires `--base 0x00000000` (`kernel_addr=0x00008000`, `tags_addr=0x00000100`) and loads `fastboot boot` initrds into `0x8340_0000..0x8560_0000` (~34 MiB max before `wlan_msa_guard@85600000`).
+- Implemented PSCI 1.0 multi-core SMP bring-up + lock-free atomic `wfe`/`sev` `WorkerPool` in `platform/nokia-llm` (dynamic `/psci` + `/cpus` FDT discovery, per-core `FeatureGate::from_per_core`, 3-way `stories15M-q4_0.gguf` benchmark comparing `1x Silver`, `4x Gold + 1x Silver`, and `ALL online cores`); ready for RAM-only `fastboot boot tmp/nokia-llm-smp-boot.img`.
 
 ## Test and validation results
 
