@@ -4,51 +4,82 @@
 //! Bare-metal AArch64 SMP LLM inference runtime for physical Nokia 7.2
 //! (`DDV_sprout`, Qualcomm SDM660).
 //!
-//! Built strictly on verified physical Nokia 7.2 telemetry:
-//! - Standard 64-byte PIE AArch64 `Image` self-relocating from ABL's load address
-//! - `CurrentEL=1`, `M=0 C=0 I=0`, `x0=fdt_ptr`, `x1=x2=x3=0`
-//! - Live `fb-console` on `0x9d40_0000` (`1080×2340`, `Xrgb8888`, `stride=4320`,
-//!   104 px top notch safe margin, `scale=2`)
-//! - XPU-safe EL1 identity MMU + I/D-cache (Normal WB-WA for safe RAM banks,
-//!   Normal Non-Cacheable for active splash framebuffer, UNMAPPED for all other
-//!   static `/reserved-memory` carveouts and `< 0x8000_0000`)
-//! - PSCI 1.0 SMC secondary CPU bring-up discovered dynamically from live FDT
-//!   `/psci` and `/cpus/cpu@*` (zero GIC/IRQ/clock/PMIC MMIO), fail-closed
-//!   `FeatureGate::from_per_core` across all online cores, and lock-free atomic
-//!   `wfe`/`sev` fork-join `WorkerPool`
-//! - Scaled 64/128 MiB reclaiming `BoundedHeap` strictly inside upper Bank 1
-//!   (`>= 0x1_0000_0000`) and zero-copy GGUF loading from ABL `/chosen/linux,initrd`
+//! Supported explicit build modes:
+//! - `--features baremetal`: zero-copy GGUF from ABL `/chosen/linux,initrd`
+//!   (up to ~34 MiB slot at `0x8340_0000..0x8560_0000`, e.g. `stories15M-q4_0`).
+//! - `--features emmc-gpt-probe` (Stage A): strictly read-only PIO eMMC GPT
+//!   probe on verified `/soc/sdhci@c0c4000` (`sdhc1`), verifying `EFI PART` and
+//!   printing `system_a` LBA bounds before parking in `wfe`.
+//! - `--features emmc-model-loader` (Stage B): reads a CRC32-verified `BMLLMGGF`
+//!   GGUF image (e.g. `SmolLM2-135M-Instruct-Q4_0.gguf`, 91.89 MiB) from
+//!   `system_a` into upper Bank 1 (`>= 0x1_1000_0000`), scales Bank 1 heap to
+//!   128 MiB, and runs the 4-way 8-core SMP benchmark (`1x Silver`, `1x Gold`,
+//!   `4x Gold L2`, `ALL 8 cores`).
 
 extern crate alloc;
 
+#[cfg(all(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+compile_error!("enable at most one of `emmc-gpt-probe` or `emmc-model-loader`");
+
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use alloc::vec::Vec;
-use arm64_boot_contract::{
-    validate_primary_entry, BootObjects, PhysicalRange, PrimaryEntryRegisters, Reservation,
-    ReservationKind,
-};
+use arm64_boot_contract::{validate_primary_entry, PhysicalRange, PrimaryEntryRegisters};
+#[cfg(not(feature = "emmc-gpt-probe"))]
+use arm64_boot_contract::{BootObjects, Reservation, ReservationKind};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use arm64_feature_policy::CpuFeatures;
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::{asm, global_asm};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, read_unaligned};
 use fb_console::{Color, FbConsole, FramebufferSpec, PixelFormat};
 use fdt_memory_map::{parse_memory_description_with_policy, DynamicReservationPolicy};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use model_format::{Gguf, Limits};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use nokia_llm::fdt_smp::parse_smp_topology;
-use nokia_llm::heap::{recommended_heap_bytes, select_upper_bank_heap, BoundedHeap};
-use nokia_llm::mmu::{
-    enable_el1_mmu_and_caches, NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK, TWO_MIB,
-};
+#[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+use nokia_llm::gpt::{find_partition_by_name, parse_gpt_header, SECTOR_BYTES};
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+use nokia_llm::heap::recommended_heap_bytes;
+#[cfg(not(feature = "emmc-gpt-probe"))]
+use nokia_llm::heap::select_upper_bank_heap;
+use nokia_llm::heap::BoundedHeap;
+#[cfg(feature = "emmc-model-loader")]
+use nokia_llm::heap::LARGE_MODEL_HEAP_BYTES;
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+use nokia_llm::mmu::enable_el1_mmu_and_caches;
+#[cfg(not(feature = "emmc-gpt-probe"))]
+use nokia_llm::mmu::TWO_MIB;
+#[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+use nokia_llm::mmu::{enable_el1_mmu_and_caches_with_mmio, NOKIA_SDHCI1_BASE};
+use nokia_llm::mmu::{NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK};
+#[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+use nokia_llm::model_store::parse_model_store_header;
+#[cfg(feature = "emmc-model-loader")]
+use nokia_llm::model_store::verify_model_payload;
+#[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+use nokia_llm::sdhci::ReadOnlySdhci;
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use nokia_llm::smp::baremetal::{bring_up_secondaries, SMP_POOL};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use nokia_llm::smp::MAX_WORKERS;
-use nokia_llm::timer::{read_cntfrq_el0, read_cntvct_el0, ticks_to_us};
+use nokia_llm::timer::read_cntfrq_el0;
+#[cfg(not(feature = "emmc-gpt-probe"))]
+use nokia_llm::timer::{read_cntvct_el0, ticks_to_us};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use platform_api::{InlinePool, WorkerPool};
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use portable_runtime::{
     greedy_token, verify_reclamation_cycle, FeatureGate, HeapTelemetry, MemoryPlan, SelectedBackend,
 };
+#[cfg(not(feature = "emmc-gpt-probe"))]
 use tokenizer::Tokenizer;
 
 const FB_WIDTH: usize = 1080;
@@ -60,8 +91,17 @@ const FB_TOP_MARGIN_BYTES: usize = FB_TOP_MARGIN_PX * FB_STRIDE;
 const FB_SCALE: usize = 2; // 67 cols x 69 rows below notch margin
 const MAX_FDT_BYTES: usize = 4 * 1024 * 1024;
 const FDT_MAGIC: u32 = 0xd00d_feed;
+#[cfg(not(feature = "emmc-gpt-probe"))]
 const PROMPT_TEXT: &str = "Once upon a time";
-const GENERATE_TOKENS: usize = 64; // prefill + 63 decode steps
+#[cfg(not(feature = "emmc-gpt-probe"))]
+const GENERATE_TOKENS_MAX: usize = 64;
+#[cfg(feature = "emmc-model-loader")]
+const GENERATE_TOKENS_ACTIVE: usize = 32; // fast 4-way benchmark on 135M+ models
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+const GENERATE_TOKENS_ACTIVE: usize = 64;
+#[cfg(feature = "emmc-model-loader")]
+const EMMC_MODEL_BANK1_BASE: u64 = 0x1_1000_0000;
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
 #[global_allocator]
@@ -100,7 +140,7 @@ _entry:
     adrp x23, _image_start
     add x23, x23, :lo12:_image_start
 
-    // Zero .bss (page tables + primary & secondary stacks + statics).
+    // Zero .bss (page tables + primary stack + statics).
     adrp x0, __bss_start
     add x0, x0, :lo12:__bss_start
     adrp x1, __bss_end
@@ -172,8 +212,9 @@ __stack_top:
     "#
 );
 
+#[cfg(not(feature = "emmc-gpt-probe"))]
 struct BenchRun {
-    tokens: [u32; GENERATE_TOKENS],
+    tokens: [u32; GENERATE_TOKENS_MAX],
     token_count: usize,
     prefill_us: u64,
     decode_us: u64,
@@ -183,14 +224,17 @@ struct BenchRun {
 }
 
 /// Single-writer handoff slot used to return a `BenchRun` from a Gold core
-/// running inside `SMP_POOL.exec_on_slot` back to Primary after the Acquire join.
+/// running inside `SMP_POOL.exec_on_slot` back to Primary after Acquire join.
+#[cfg(not(feature = "emmc-gpt-probe"))]
 struct SyncResultSlot(UnsafeCell<Option<Result<BenchRun, &'static str>>>);
 
 // SAFETY: Written exclusively by the single Gold driver core during
 // `exec_on_slot`, and read exclusively by Primary after `exec_on_slot`'s
 // Release/Acquire barrier completes.
+#[cfg(not(feature = "emmc-gpt-probe"))]
 unsafe impl Sync for SyncResultSlot {}
 
+#[cfg(not(feature = "emmc-gpt-probe"))]
 impl SyncResultSlot {
     const fn empty() -> Self {
         Self(UnsafeCell::new(None))
@@ -236,6 +280,7 @@ fn fail(console: &mut FbConsole<'_>, reason: &str) -> ! {
     park()
 }
 
+#[cfg(not(feature = "emmc-gpt-probe"))]
 fn tok_per_sec_x100(tokens: u64, us: u64) -> u64 {
     if us == 0 {
         return 0;
@@ -243,6 +288,7 @@ fn tok_per_sec_x100(tokens: u64, us: u64) -> u64 {
     ((u128::from(tokens) * 100_000_000u128) / u128::from(us)) as u64
 }
 
+#[cfg(not(feature = "emmc-gpt-probe"))]
 #[allow(clippy::too_many_arguments)]
 fn print_bench_line(
     console: &mut FbConsole<'_>,
@@ -276,6 +322,7 @@ fn print_bench_line(
     flush_fb_barrier();
 }
 
+#[cfg(not(feature = "emmc-gpt-probe"))]
 #[allow(clippy::too_many_arguments)]
 fn run_timed_generation<P: WorkerPool>(
     model: &Model<'_>,
@@ -287,7 +334,7 @@ fn run_timed_generation<P: WorkerPool>(
     cntfrq_hz: u64,
 ) -> Result<BenchRun, &'static str> {
     let decode_steps = gen_count - 1;
-    let mut tokens = [0u32; GENERATE_TOKENS];
+    let mut tokens = [0u32; GENERATE_TOKENS_MAX];
     let mut token_count = 0usize;
 
     HEAP.reset_peak_to_live();
@@ -347,6 +394,309 @@ fn run_timed_generation<P: WorkerPool>(
         peak_block,
         after,
     })
+}
+
+#[cfg(feature = "emmc-gpt-probe")]
+fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
+    writeln!(console, "\n--- STAGE A: READ-ONLY EMMC GPT PROBE ---").ok();
+    // SAFETY: `NOKIA_SDHCI1_BASE` (`0x0c0c_4000`) was mapped as 4 KiB Device-nGnRnE.
+    let raw_snap = unsafe { ReadOnlySdhci::peek_snapshot(NOKIA_SDHCI1_BASE) };
+    writeln!(
+        console,
+        "SDHCI @ {:#x}: ver={:#06x} cap0={:#010x}",
+        NOKIA_SDHCI1_BASE, raw_snap.host_version, raw_snap.capabilities_0
+    )
+    .ok();
+    writeln!(
+        console,
+        " pstate={:#010x} hostctl={:#04x} pwr={:#04x} clk={:#06x}",
+        raw_snap.present_state,
+        raw_snap.host_ctrl1(),
+        raw_snap.power_ctrl(),
+        raw_snap.clock_ctrl()
+    )
+    .ok();
+    flush_fb_barrier();
+
+    // SAFETY: Verified 4 KiB Device-nGnRnE mapping at `0x0c0c_4000`.
+    let sdhci = match unsafe { ReadOnlySdhci::attach(NOKIA_SDHCI1_BASE, cntfrq_hz) } {
+        Ok(s) => s,
+        Err(e) => {
+            writeln!(console, "SDHCI attach err: {e:?}").ok();
+            fail(console, "SDHCI not powered/clocked by ABL");
+        }
+    };
+
+    let mut lba0 = [0u8; SECTOR_BYTES];
+    if let Err(e) = sdhci.read_sector(0, &mut lba0) {
+        writeln!(console, "CMD17 LBA 0 err: {e:?}").ok();
+        fail(console, "failed reading protective MBR (LBA 0)");
+    }
+    let mbr_sig = u16::from_le_bytes([lba0[510], lba0[511]]);
+    writeln!(console, "LBA 0 (MBR): sig={:#06x}", mbr_sig).ok();
+    flush_fb_barrier();
+
+    let mut lba1 = [0u8; SECTOR_BYTES];
+    if let Err(e) = sdhci.read_sector(1, &mut lba1) {
+        writeln!(console, "CMD17 LBA 1 err: {e:?}").ok();
+        fail(console, "failed reading GPT header (LBA 1)");
+    }
+    let hdr = match parse_gpt_header(&lba1) {
+        Ok(h) => h,
+        Err(e) => {
+            writeln!(console, "GPT hdr err: {e:?} sig={:02x?}", &lba1[0..8]).ok();
+            fail(console, "GPT header validation failed");
+        }
+    };
+    writeln!(
+        console,
+        "GPT: EFI PART rev={:#x} entries={} entry_lba={} crc=OK",
+        hdr.revision, hdr.num_partition_entries, hdr.partition_entry_lba
+    )
+    .ok();
+    writeln!(
+        console,
+        " usable_lba={}..{} (backup={})",
+        hdr.first_usable_lba, hdr.last_usable_lba, hdr.backup_lba
+    )
+    .ok();
+    flush_fb_barrier();
+
+    let total_entry_bytes =
+        (hdr.num_partition_entries as usize) * (hdr.size_of_partition_entry as usize);
+    let entry_sectors = total_entry_bytes.div_ceil(SECTOR_BYTES);
+    let mut entries_buf = [0u8; 32 * SECTOR_BYTES];
+    if entry_sectors > 32 {
+        fail(console, "GPT entry array exceeds 32 sectors");
+    }
+    for s in 0..entry_sectors {
+        let mut sec = [0u8; SECTOR_BYTES];
+        if let Err(e) = sdhci.read_sector(hdr.partition_entry_lba + (s as u64), &mut sec) {
+            writeln!(console, "CMD17 GPT entry sector {s} err: {e:?}").ok();
+            fail(console, "failed reading GPT partition entries");
+        }
+        entries_buf[s * SECTOR_BYTES..(s + 1) * SECTOR_BYTES].copy_from_slice(&sec);
+    }
+
+    let sys_a = match find_partition_by_name(&hdr, &entries_buf, "system_a") {
+        Ok(p) => p,
+        Err(e) => {
+            writeln!(console, "system_a lookup err: {e:?}").ok();
+            fail(console, "system_a partition not found in GPT");
+        }
+    };
+    writeln!(
+        console,
+        "system_a: idx={} lba={}..{} ({} MiB)",
+        sys_a.index,
+        sys_a.first_lba,
+        sys_a.last_lba,
+        sys_a.size_bytes() / (1024 * 1024)
+    )
+    .ok();
+
+    if let Ok(boot_b) = find_partition_by_name(&hdr, &entries_buf, "boot_b") {
+        writeln!(
+            console,
+            "boot_b  : idx={} lba={}..{} ({} MiB)",
+            boot_b.index,
+            boot_b.first_lba,
+            boot_b.last_lba,
+            boot_b.size_bytes() / (1024 * 1024)
+        )
+        .ok();
+    }
+
+    // Read-only peek at LBA `system_a.first_lba` to report whether BMLLMGGF is present.
+    let mut first_sec = [0u8; SECTOR_BYTES];
+    if let Err(e) = sdhci.read_sector(sys_a.first_lba, &mut first_sec) {
+        writeln!(console, "CMD17 system_a[0] err: {e:?}").ok();
+        fail(console, "failed reading first sector of system_a");
+    }
+    match parse_model_store_header(&first_sec, sys_a.sector_count()) {
+        Ok(mh) => {
+            writeln!(
+                console,
+                "system_a[0]: BMLLMGGF v{} {:?} ({} B)",
+                mh.version,
+                mh.name_str(),
+                mh.payload_bytes
+            )
+            .ok();
+        }
+        Err(_) => {
+            writeln!(
+                console,
+                "system_a[0]: no BMLLMGGF yet (magic={:02x?})",
+                &first_sec[0..8]
+            )
+            .ok();
+        }
+    }
+
+    console.set_colors(Color::GREEN, Color::BLACK);
+    writeln!(console, "\nEMMC GPT PROBE PASS (READ-ONLY)").ok();
+    console.set_colors(Color::WHITE, Color::BLACK);
+    writeln!(console, "PARKED IN WFE - HOLD POWER TO REBOOT").ok();
+    flush_fb_barrier();
+    park()
+}
+
+#[cfg(feature = "emmc-model-loader")]
+fn load_model_from_emmc_bank1<'a>(
+    console: &mut FbConsole<'_>,
+    cntfrq_hz: u64,
+    free_regions: &[PhysicalRange],
+    bank1_reserved_end: u64,
+) -> &'a [u8] {
+    writeln!(console, "\n--- EMMC READ-ONLY MODEL LOADER (system_a) ---").ok();
+    // SAFETY: `NOKIA_SDHCI1_BASE` (`0x0c0c_4000`) was mapped as 4 KiB Device-nGnRnE.
+    let sdhci = match unsafe { ReadOnlySdhci::attach(NOKIA_SDHCI1_BASE, cntfrq_hz) } {
+        Ok(s) => s,
+        Err(e) => {
+            writeln!(console, "SDHCI attach err: {e:?}").ok();
+            fail(console, "SDHCI not ready from ABL");
+        }
+    };
+    let snap = sdhci.initial_snapshot();
+    writeln!(
+        console,
+        "SDHCI @ {:#x}: ver={:#06x} pwr={:#04x} clk={:#06x}",
+        NOKIA_SDHCI1_BASE,
+        snap.host_version,
+        snap.power_ctrl(),
+        snap.clock_ctrl()
+    )
+    .ok();
+
+    let mut lba1 = [0u8; SECTOR_BYTES];
+    if let Err(e) = sdhci.read_sector(1, &mut lba1) {
+        writeln!(console, "CMD17 LBA 1 err: {e:?}").ok();
+        fail(console, "failed reading GPT header");
+    }
+    let hdr = match parse_gpt_header(&lba1) {
+        Ok(h) => h,
+        Err(e) => {
+            writeln!(console, "GPT hdr err: {e:?}").ok();
+            fail(console, "invalid GPT header");
+        }
+    };
+    let entry_sectors = ((hdr.num_partition_entries as usize)
+        * (hdr.size_of_partition_entry as usize))
+        .div_ceil(SECTOR_BYTES);
+    if entry_sectors > 32 {
+        fail(console, "GPT entry array exceeds 32 sectors");
+    }
+    let mut entries_buf = [0u8; 32 * SECTOR_BYTES];
+    for s in 0..entry_sectors {
+        let mut sec = [0u8; SECTOR_BYTES];
+        if let Err(e) = sdhci.read_sector(hdr.partition_entry_lba + (s as u64), &mut sec) {
+            writeln!(console, "CMD17 GPT entry {s} err: {e:?}").ok();
+            fail(console, "failed reading GPT entries");
+        }
+        entries_buf[s * SECTOR_BYTES..(s + 1) * SECTOR_BYTES].copy_from_slice(&sec);
+    }
+    let sys_a = match find_partition_by_name(&hdr, &entries_buf, "system_a") {
+        Ok(p) => p,
+        Err(e) => {
+            writeln!(console, "system_a err: {e:?}").ok();
+            fail(console, "system_a not found in GPT");
+        }
+    };
+
+    let mut mh_sec = [0u8; SECTOR_BYTES];
+    if let Err(e) = sdhci.read_sector(sys_a.first_lba, &mut mh_sec) {
+        writeln!(console, "CMD17 system_a[0] err: {e:?}").ok();
+        fail(console, "failed reading BMLLMGGF header");
+    }
+    let mh = match parse_model_store_header(&mh_sec, sys_a.sector_count()) {
+        Ok(m) => m,
+        Err(e) => {
+            writeln!(console, "BMLLMGGF err: {e:?}").ok();
+            fail(console, "system_a lacks valid BMLLMGGF header");
+        }
+    };
+    writeln!(
+        console,
+        "STORE: {:?} ({} B, crc32={:#010x})",
+        mh.name_str(),
+        mh.payload_bytes,
+        mh.payload_crc32
+    )
+    .ok();
+
+    let total_sectors = mh.payload_sectors();
+    let padded_bytes = total_sectors * (SECTOR_BYTES as u64);
+    let model_base = EMMC_MODEL_BANK1_BASE.max((bank1_reserved_end + TWO_MIB - 1) & !(TWO_MIB - 1));
+    let model_end = model_base.saturating_add(padded_bytes);
+    let fits_bank1 = free_regions.iter().any(|r| {
+        r.end().is_ok_and(|re| {
+            let mapped_end = re & !(TWO_MIB - 1);
+            model_base >= r.base && model_end <= mapped_end
+        })
+    });
+    if !fits_bank1 {
+        fail(console, "eMMC model exceeds mapped upper Bank 1 RAM");
+    }
+    let Ok(padded_len) = usize::try_from(padded_bytes) else {
+        fail(console, "eMMC model padded size overflows usize");
+    };
+    let Ok(payload_len) = usize::try_from(mh.payload_bytes) else {
+        fail(console, "eMMC model payload size overflows usize");
+    };
+    writeln!(
+        console,
+        "READ -> Bank 1 {:#x} ({} sectors)...",
+        model_base, total_sectors
+    )
+    .ok();
+    flush_fb_barrier();
+
+    // SAFETY: `[model_base, model_base + padded_len)` lies strictly inside
+    // mapped Normal WB-WA upper Bank 1, disjoint from heap and stacks.
+    let dst = unsafe { core::slice::from_raw_parts_mut(model_base as *mut u8, padded_len) };
+    let t0 = read_cntvct_el0();
+    // Stream in 16 MiB progress chunks (32768 sectors each) via PIO CMD18+CMD12.
+    let step_sectors = 32768usize;
+    let total_sec_usize = total_sectors as usize;
+    let mut done_sec = 0usize;
+    while done_sec < total_sec_usize {
+        let chunk_sec = (total_sec_usize - done_sec).min(step_sectors);
+        let lba = sys_a.first_lba + 1 + (done_sec as u64);
+        let slice = &mut dst[done_sec * SECTOR_BYTES..(done_sec + chunk_sec) * SECTOR_BYTES];
+        if let Err(e) = sdhci.read_sectors(lba, slice) {
+            writeln!(console, "CMD18 err at lba={lba}: {e:?}").ok();
+            fail(console, "PIO eMMC read failed");
+        }
+        done_sec += chunk_sec;
+        writeln!(
+            console,
+            "  loaded {} / {} MiB",
+            (done_sec * SECTOR_BYTES) / (1024 * 1024),
+            (total_sec_usize * SECTOR_BYTES) / (1024 * 1024)
+        )
+        .ok();
+        flush_fb_barrier();
+    }
+    let read_us = ticks_to_us(read_cntvct_el0().saturating_sub(t0), cntfrq_hz).unwrap_or(1);
+    let mib_s_x10 = ((u128::from(mh.payload_bytes) * 10_000_000u128)
+        / (1024u128 * 1024u128 * u128::from(read_us.max(1)))) as u64;
+
+    let payload = &dst[..payload_len];
+    if let Err(e) = verify_model_payload(&mh, payload) {
+        writeln!(console, "CRC32 verify err: {e:?}").ok();
+        fail(console, "eMMC payload CRC32/GGUF verification failed");
+    }
+    writeln!(
+        console,
+        "EMMC LOAD PASS: {}.{} MiB/s ({} ms), CRC32=OK",
+        mib_s_x10 / 10,
+        mib_s_x10 % 10,
+        read_us / 1000
+    )
+    .ok();
+    flush_fb_barrier();
+    payload
 }
 
 #[unsafe(no_mangle)]
@@ -421,317 +771,321 @@ pub extern "C" fn rust_main(
     if desc.reservations().iter().any(|r| r.range.is_none()) {
         fail(&mut console, "unknown non-reusable dynamic reservation");
     }
+    #[cfg(not(feature = "emmc-gpt-probe"))]
     let smp_topo = match parse_smp_topology(fdt) {
         Ok(t) => t,
         Err(_) => fail(&mut console, "fdt_smp rejected live FDT"),
     };
 
-    // 3. Enable XPU-safe EL1 identity MMU + I/D-cache on primary core.
+    // 3. Enable XPU-safe EL1 identity MMU + I/D-cache (+ 4 KiB SDHCI MMIO if enabled).
     let fb_map_range = PhysicalRange::new(NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE);
+    #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+    // SAFETY: Single-core EL1 bring-up; `NOKIA_SDHCI1_BASE` verified from SDM660 DTB.
+    let mmu = match unsafe {
+        enable_el1_mmu_and_caches_with_mmio(
+            desc.ram(),
+            desc.reservations(),
+            fb_map_range,
+            Some(NOKIA_SDHCI1_BASE),
+        )
+    } {
+        Ok(report) => report,
+        Err(_) => fail(&mut console, "EL1 MMU + SDHCI page enable failed"),
+    };
+    #[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
     // SAFETY: Single-core EL1 bring-up with M=0 C=0 I=0 verified above.
     let mmu =
         match unsafe { enable_el1_mmu_and_caches(desc.ram(), desc.reservations(), fb_map_range) } {
             Ok(report) => report,
             Err(_) => fail(&mut console, "EL1 MMU + cache enable failed"),
         };
+
     let cntfrq_hz = read_cntfrq_el0();
     if cntfrq_hz == 0 {
         fail(&mut console, "CNTFRQ_EL0 reported 0 Hz");
     }
     writeln!(
         &mut console,
-        "MMU+CACHE: sctlr={:#x} wb_2m={} fb_nc={} skip={}",
+        "MMU+CACHE: sctlr={:#x} wb_2m={} fb_nc={} skip={} dev4k={}",
         mmu.sctlr_el1,
         mmu.stats.ram_wb_2m_blocks,
         mmu.stats.fb_nc_2m_blocks,
-        mmu.stats.skipped_reserved_2m_blocks
+        mmu.stats.skipped_reserved_2m_blocks,
+        mmu.stats.device_4k_pages
     )
     .ok();
     flush_fb_barrier();
 
-    // 4. Plan free RAM in upper Bank 1: `heap_bytes` for BoundedHeap + 2 MiB for secondary stacks.
-    let objects = BootObjects {
-        kernel_image: PhysicalRange::new(image_base, image_size),
-        fdt_blob: PhysicalRange::new(fdt_ptr as u64, fdt_size as u64),
-    };
-    let initrd_opt = desc.initrd();
-    let heap_bytes = recommended_heap_bytes(initrd_opt.map(|ir| ir.size));
-    let mut extra_buf = [Reservation::unresolved(ReservationKind::Firmware); 1];
-    let extra_slice: &[Reservation] = if let Some(ir) = initrd_opt {
-        extra_buf[0] = Reservation::resolved(ReservationKind::Firmware, ir);
-        &extra_buf[..1]
-    } else {
-        &[]
-    };
-    let plan = match MemoryPlan::<64>::from_fdt_with_policy(
-        fdt,
-        objects,
-        extra_slice,
-        DynamicReservationPolicy::IgnoreReusableSharedDmaPool,
-    ) {
-        Ok(p) => p,
-        Err(_) => fail(&mut console, "MemoryPlan rejected live FDT"),
-    };
-    let total_bank1_bytes = heap_bytes + TWO_MIB;
-    let Some(bank1_arena) = select_upper_bank_heap(plan.regions(), total_bank1_bytes) else {
-        fail(&mut console, "no Bank 1 arena available for heap + stacks");
-    };
-    let heap_range = PhysicalRange::new(bank1_arena.base, heap_bytes);
-    let secondary_stacks_base = bank1_arena.base + heap_bytes;
-    // SAFETY: `heap_range` is 2 MiB-aligned inside upper Bank 1, mapped Normal WB-WA.
-    if !unsafe { HEAP.initialize(heap_range.base, heap_range.size) } {
-        fail(&mut console, "BoundedHeap initialization failed");
-    }
-    let oversize = Layout::from_size_align((heap_range.size as usize) + 64, 16).unwrap();
-    // SAFETY: Exhaustion check expects null.
-    if !unsafe { HEAP.alloc(oversize) }.is_null() {
-        fail(&mut console, "BoundedHeap failed exhaustion check");
-    }
-    writeln!(
-        &mut console,
-        "HEAP: base={:#x} size={} MiB stacks={:#x} (Bank 1)",
-        heap_range.base,
-        heap_range.size / (1024 * 1024),
-        secondary_stacks_base
-    )
-    .ok();
-    flush_fb_barrier();
+    #[cfg(feature = "emmc-gpt-probe")]
+    run_emmc_gpt_probe(&mut console, cntfrq_hz);
 
-    // 5. PSCI 1.0 SMC secondary bring-up using dynamic FDT MPIDRs & Bank 1 stacks.
-    // SAFETY: MMU is active on primary; `secondary_stacks_base` owns 2 MiB of
-    // mapped Normal WB-WA Bank 1 RAM; `bring_up_secondaries` cleans boot args
-    // and page tables to PoC before issuing verified `smc #0` `CPU_ON_64`.
-    let smp_rep =
-        unsafe { bring_up_secondaries(&smp_topo, &mmu, cntfrq_hz, secondary_stacks_base) };
-    let psci_maj = (smp_rep.psci_version_raw >> 16) & 0xffff;
-    let psci_min = smp_rep.psci_version_raw & 0xffff;
-    writeln!(
-        &mut console,
-        "PSCI v{psci_maj}.{psci_min} ({:#x}): online={}/{} ({}G+{}S) fail={} to={}",
-        smp_rep.psci_version_raw,
-        smp_rep.online_count,
-        smp_rep.dt_cpus_found,
-        smp_rep.gold_online_count,
-        smp_rep.silver_online_count,
-        smp_rep.failed_on_calls,
-        smp_rep.timed_out_cores
-    )
-    .ok();
+    #[cfg(not(feature = "emmc-gpt-probe"))]
+    {
+        // 4. Plan free RAM in upper Bank 1: `heap_bytes` for BoundedHeap + 2 MiB for secondary stacks.
+        let objects = BootObjects {
+            kernel_image: PhysicalRange::new(image_base, image_size),
+            fdt_blob: PhysicalRange::new(fdt_ptr as u64, fdt_size as u64),
+        };
+        let initrd_opt = desc.initrd();
+        #[cfg(feature = "emmc-model-loader")]
+        let heap_bytes = LARGE_MODEL_HEAP_BYTES;
+        #[cfg(not(feature = "emmc-model-loader"))]
+        let heap_bytes = recommended_heap_bytes(initrd_opt.map(|ir| ir.size));
 
-    // 6. Fail-closed CPU feature intersection across EVERY online core.
-    let mut online_features = [CpuFeatures::default(); MAX_WORKERS];
-    let feat_count = SMP_POOL.collect_online_features(&mut online_features);
-    let gate = FeatureGate::from_per_core(&online_features[..feat_count]);
-    let selected_backend = gate.select_backend();
-    writeln!(
-        &mut console,
-        "POLICY ({feat_count} cores): neon={} dotprod={} backend={}",
-        u8::from(gate.common_features().neon),
-        u8::from(gate.common_features().dotprod),
-        selected_backend.name()
-    )
-    .ok();
-    flush_fb_barrier();
+        let mut extra_buf = [Reservation::unresolved(ReservationKind::Firmware); 1];
+        let extra_slice: &[Reservation] = if let Some(ir) = initrd_opt {
+            extra_buf[0] = Reservation::resolved(ReservationKind::Firmware, ir);
+            &extra_buf[..1]
+        } else {
+            &[]
+        };
+        let plan = match MemoryPlan::<64>::from_fdt_with_policy(
+            fdt,
+            objects,
+            extra_slice,
+            DynamicReservationPolicy::IgnoreReusableSharedDmaPool,
+        ) {
+            Ok(p) => p,
+            Err(_) => fail(&mut console, "MemoryPlan rejected live FDT"),
+        };
+        let total_bank1_bytes = heap_bytes + TWO_MIB;
+        let Some(bank1_arena) = select_upper_bank_heap(plan.regions(), total_bank1_bytes) else {
+            fail(&mut console, "no Bank 1 arena available for heap + stacks");
+        };
+        let heap_range = PhysicalRange::new(bank1_arena.base, heap_bytes);
+        let secondary_stacks_base = bank1_arena.base + heap_bytes;
+        let bank1_reserved_end = bank1_arena.base + total_bank1_bytes;
+        // SAFETY: `heap_range` is 2 MiB-aligned inside upper Bank 1, mapped Normal WB-WA.
+        if !unsafe { HEAP.initialize(heap_range.base, heap_range.size) } {
+            fail(&mut console, "BoundedHeap initialization failed");
+        }
+        let oversize = Layout::from_size_align((heap_range.size as usize) + 64, 16).unwrap();
+        // SAFETY: Exhaustion check expects null.
+        if !unsafe { HEAP.alloc(oversize) }.is_null() {
+            fail(&mut console, "BoundedHeap failed exhaustion check");
+        }
+        writeln!(
+            &mut console,
+            "HEAP: base={:#x} size={} MiB stacks={:#x} (Bank 1)",
+            heap_range.base,
+            heap_range.size / (1024 * 1024),
+            secondary_stacks_base
+        )
+        .ok();
+        flush_fb_barrier();
 
-    // 7. Zero-copy GGUF bytes from ABL `/chosen/linux,initrd` (or synthetic fallback).
-    let (model_bytes, is_real_model): (&[u8], bool) = match initrd_opt {
-        Some(ir) => {
-            let Ok(ir_end) = ir.end() else {
-                fail(&mut console, "initrd range overflow");
-            };
-            writeln!(
-                &mut console,
-                "INITRD: {:#x}..{:#x} ({} B)",
-                ir.base, ir_end, ir.size
-            )
-            .ok();
-            let inside_ram = desc
-                .ram()
-                .iter()
-                .any(|b| b.end().is_ok_and(|be| ir.base >= b.base && ir_end <= be));
-            let overlaps_res = desc.reservations().iter().any(|r| {
-                r.range
-                    .is_some_and(|rr| rr.end().is_ok_and(|re| ir.base < re && rr.base < ir_end))
-            });
-            if !inside_ram || overlaps_res {
-                fail(&mut console, "initrd overlaps reserved or unmapped RAM");
+        // 5. PSCI 1.0 SMC secondary bring-up using dynamic FDT MPIDRs & Bank 1 stacks.
+        // SAFETY: MMU is active on primary; `secondary_stacks_base` owns 2 MiB of
+        // mapped Normal WB-WA Bank 1 RAM; `bring_up_secondaries` cleans boot args
+        // and page tables to PoC before issuing verified `smc #0` `CPU_ON_64`.
+        let smp_rep =
+            unsafe { bring_up_secondaries(&smp_topo, &mmu, cntfrq_hz, secondary_stacks_base) };
+        let psci_maj = (smp_rep.psci_version_raw >> 16) & 0xffff;
+        let psci_min = smp_rep.psci_version_raw & 0xffff;
+        writeln!(
+            &mut console,
+            "PSCI v{psci_maj}.{psci_min} ({:#x}): online={}/{} ({}G+{}S) fail={} to={}",
+            smp_rep.psci_version_raw,
+            smp_rep.online_count,
+            smp_rep.dt_cpus_found,
+            smp_rep.gold_online_count,
+            smp_rep.silver_online_count,
+            smp_rep.failed_on_calls,
+            smp_rep.timed_out_cores
+        )
+        .ok();
+
+        // 6. Fail-closed CPU feature intersection across EVERY online core.
+        let mut online_features = [CpuFeatures::default(); MAX_WORKERS];
+        let feat_count = SMP_POOL.collect_online_features(&mut online_features);
+        let gate = FeatureGate::from_per_core(&online_features[..feat_count]);
+        let selected_backend = gate.select_backend();
+        writeln!(
+            &mut console,
+            "POLICY ({feat_count} cores): neon={} dotprod={} backend={}",
+            u8::from(gate.common_features().neon),
+            u8::from(gate.common_features().dotprod),
+            selected_backend.name()
+        )
+        .ok();
+        flush_fb_barrier();
+
+        // 7. Acquire zero-copy GGUF bytes (either from eMMC `system_a` or ABL initrd).
+        #[cfg(feature = "emmc-model-loader")]
+        let (model_bytes, is_real_model): (&[u8], bool) = (
+            load_model_from_emmc_bank1(&mut console, cntfrq_hz, plan.regions(), bank1_reserved_end),
+            true,
+        );
+
+        #[cfg(not(feature = "emmc-model-loader"))]
+        let _ = bank1_reserved_end;
+
+        #[cfg(not(feature = "emmc-model-loader"))]
+        let (model_bytes, is_real_model): (&[u8], bool) = match initrd_opt {
+            Some(ir) => {
+                let Ok(ir_end) = ir.end() else {
+                    fail(&mut console, "initrd range overflow");
+                };
+                writeln!(
+                    &mut console,
+                    "INITRD: {:#x}..{:#x} ({} B)",
+                    ir.base, ir_end, ir.size
+                )
+                .ok();
+                let inside_ram = desc
+                    .ram()
+                    .iter()
+                    .any(|b| b.end().is_ok_and(|be| ir.base >= b.base && ir_end <= be));
+                let overlaps_res = desc.reservations().iter().any(|r| {
+                    r.range
+                        .is_some_and(|rr| rr.end().is_ok_and(|re| ir.base < re && rr.base < ir_end))
+                });
+                if !inside_ram || overlaps_res {
+                    fail(&mut console, "initrd overlaps reserved or unmapped RAM");
+                }
+                let Ok(len) = usize::try_from(ir.size) else {
+                    fail(&mut console, "initrd size overflows usize");
+                };
+                // SAFETY: Verified inside non-reserved mapped RAM and excluded from HEAP.
+                (
+                    unsafe { core::slice::from_raw_parts(ir.base as *const u8, len) },
+                    true,
+                )
             }
-            let Ok(len) = usize::try_from(ir.size) else {
-                fail(&mut console, "initrd size overflows usize");
+            None => {
+                writeln!(
+                    &mut console,
+                    "INITRD: none -> synthetic_qwen35.gguf ({} B)",
+                    SYNTHETIC_GGUF.len()
+                )
+                .ok();
+                (SYNTHETIC_GGUF, false)
+            }
+        };
+        flush_fb_barrier();
+
+        let load_t0 = read_cntvct_el0();
+        let gguf = match Gguf::parse(model_bytes, &Limits::default()) {
+            Ok(g) => g,
+            Err(_) => fail(&mut console, "GGUF parse failed"),
+        };
+        let tokenizer = match Tokenizer::from_gguf(&gguf) {
+            Ok(t) => t,
+            Err(_) => fail(&mut console, "Tokenizer::from_gguf failed"),
+        };
+        let model = match Model::load(&gguf) {
+            Ok(m) => m,
+            Err(_) => fail(&mut console, "Model::load failed"),
+        };
+        let load_us =
+            ticks_to_us(read_cntvct_el0().saturating_sub(load_t0), cntfrq_hz).unwrap_or(0);
+        writeln!(
+            &mut console,
+            "MODEL: vocab={} layers={} dim={} load={} us",
+            model.config.vocab_size, model.config.n_layers, model.config.dim, load_us
+        )
+        .ok();
+        flush_fb_barrier();
+
+        let mut prompt_tokens = Vec::new();
+        if is_real_model {
+            if tokenizer
+                .encode(PROMPT_TEXT, tokenizer.add_bos, 64, &mut prompt_tokens)
+                .is_err()
+                || prompt_tokens.is_empty()
+            {
+                fail(&mut console, "prompt tokenization failed");
+            }
+        } else {
+            let Some(t1) = tokenizer.token_id("t1") else {
+                fail(&mut console, "synthetic token t1 missing");
             };
-            // SAFETY: Verified inside non-reserved mapped RAM and excluded from HEAP.
-            (
-                unsafe { core::slice::from_raw_parts(ir.base as *const u8, len) },
-                true,
-            )
+            let Some(t2) = tokenizer.token_id("t2") else {
+                fail(&mut console, "synthetic token t2 missing");
+            };
+            prompt_tokens.push(t1);
+            prompt_tokens.push(t2);
         }
-        None => {
-            writeln!(
-                &mut console,
-                "INITRD: none -> synthetic_qwen35.gguf ({} B)",
-                SYNTHETIC_GGUF.len()
-            )
-            .ok();
-            (SYNTHETIC_GGUF, false)
+
+        let session_opts = SessionOptions {
+            context_len: 128,
+            max_bytes: heap_bytes / 2,
+            kv_type: KvType::F32,
+        };
+        let gen_count = if is_real_model {
+            GENERATE_TOKENS_ACTIVE
+        } else {
+            8
+        };
+        let prompt_len = prompt_tokens.len() as u64;
+        let decode_steps = (gen_count - 1) as u64;
+
+        let baseline = HEAP.telemetry();
+        if !baseline.conserved() {
+            fail(&mut console, "baseline heap conservation failed");
         }
-    };
-    flush_fb_barrier();
 
-    let load_t0 = read_cntvct_el0();
-    let gguf = match Gguf::parse(model_bytes, &Limits::default()) {
-        Ok(g) => g,
-        Err(_) => fail(&mut console, "GGUF parse failed"),
-    };
-    let tokenizer = match Tokenizer::from_gguf(&gguf) {
-        Ok(t) => t,
-        Err(_) => fail(&mut console, "Tokenizer::from_gguf failed"),
-    };
-    let model = match Model::load(&gguf) {
-        Ok(m) => m,
-        Err(_) => fail(&mut console, "Model::load failed"),
-    };
-    let load_us = ticks_to_us(read_cntvct_el0().saturating_sub(load_t0), cntfrq_hz).unwrap_or(0);
-    writeln!(
-        &mut console,
-        "MODEL: vocab={} layers={} dim={} load={} us",
-        model.config.vocab_size, model.config.n_layers, model.config.dim, load_us
-    )
-    .ok();
-    flush_fb_barrier();
+        // 8. 4-way SMP benchmark: 1x Silver, 1x Gold, 4x Gold L2, ALL 8 cores.
+        writeln!(
+            &mut console,
+            "\n--- SMP BENCH ({gen_count} TOK, HYBRID SPIN+CHUNKED) ---"
+        )
+        .ok();
+        flush_fb_barrier();
 
-    let mut prompt_tokens = Vec::new();
-    if is_real_model {
-        if tokenizer
-            .encode(PROMPT_TEXT, tokenizer.add_bos, 64, &mut prompt_tokens)
-            .is_err()
-            || prompt_tokens.is_empty()
-        {
-            fail(&mut console, "prompt tokenization failed");
-        }
-    } else {
-        let Some(t1) = tokenizer.token_id("t1") else {
-            fail(&mut console, "synthetic token t1 missing");
+        let run_1s = match run_timed_generation(
+            &model,
+            session_opts,
+            &prompt_tokens,
+            gen_count,
+            &selected_backend,
+            &InlinePool,
+            cntfrq_hz,
+        ) {
+            Ok(r) => r,
+            Err(msg) => fail(&mut console, msg),
         };
-        let Some(t2) = tokenizer.token_id("t2") else {
-            fail(&mut console, "synthetic token t2 missing");
-        };
-        prompt_tokens.push(t1);
-        prompt_tokens.push(t2);
-    }
-
-    let session_opts = SessionOptions {
-        context_len: 128,
-        max_bytes: heap_bytes / 2,
-        kv_type: KvType::F32,
-    };
-    let gen_count = if is_real_model { GENERATE_TOKENS } else { 8 };
-    let prompt_len = prompt_tokens.len() as u64;
-    let decode_steps = (gen_count - 1) as u64;
-
-    let baseline = HEAP.telemetry();
-    if !baseline.conserved() {
-        fail(&mut console, "baseline heap conservation failed");
-    }
-
-    // 8. 4-way SMP benchmark: 1x Silver, 1x Gold, 4x Gold (same-cluster), ALL 8 cores.
-    writeln!(
-        &mut console,
-        "\n--- SMP BENCH ({gen_count} TOK, HYBRID SPIN+CHUNKED) ---"
-    )
-    .ok();
-    flush_fb_barrier();
-
-    let run_1s = match run_timed_generation(
-        &model,
-        session_opts,
-        &prompt_tokens,
-        gen_count,
-        &selected_backend,
-        &InlinePool,
-        cntfrq_hz,
-    ) {
-        Ok(r) => r,
-        Err(msg) => fail(&mut console, msg),
-    };
-    let base_dec_x100 = tok_per_sec_x100(decode_steps, run_1s.decode_us);
-    print_bench_line(
-        &mut console,
-        "1x Silver ",
-        1,
-        prompt_len,
-        decode_steps,
-        &run_1s,
-        base_dec_x100,
-        true,
-    );
-
-    let mut all_parity_ok = true;
-    let gold_driver = SMP_POOL.first_gold_secondary();
-    let gold_mask = SMP_POOL.gold_only_mask();
-    let all_mask = SMP_POOL.online_mask();
-
-    let run_1g = if let Some(g0) = gold_driver {
-        let slot = SyncResultSlot::empty();
-        SMP_POOL.exec_on_slot(g0, &|| {
-            slot.store(run_timed_generation(
-                &model,
-                session_opts,
-                &prompt_tokens,
-                gen_count,
-                &selected_backend,
-                &InlinePool,
-                cntfrq_hz,
-            ));
-        });
-        let r = match slot.take() {
-            Some(Ok(r)) => r,
-            Some(Err(msg)) => fail(&mut console, msg),
-            None => fail(&mut console, "1x Gold driver returned no result"),
-        };
-        let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
-        all_parity_ok &= ok;
+        let base_dec_x100 = tok_per_sec_x100(decode_steps, run_1s.decode_us);
         print_bench_line(
             &mut console,
-            "1x Gold   ",
+            "1x Silver ",
             1,
             prompt_len,
             decode_steps,
-            &r,
+            &run_1s,
             base_dec_x100,
-            ok,
+            true,
         );
-        Some(r)
-    } else {
-        None
-    };
 
-    let run_4g = if let Some(g0) = gold_driver {
-        if gold_mask.count_ones() > 1 {
+        let mut all_parity_ok = true;
+        let gold_driver = SMP_POOL.first_gold_secondary();
+        let gold_mask = SMP_POOL.gold_only_mask();
+        let all_mask = SMP_POOL.online_mask();
+
+        let run_1g = if let Some(g0) = gold_driver {
             let slot = SyncResultSlot::empty();
-            let gold_workers = gold_mask.count_ones() as usize;
             SMP_POOL.exec_on_slot(g0, &|| {
-                let gold_view = SMP_POOL.view_from_driver(g0, gold_mask);
                 slot.store(run_timed_generation(
                     &model,
                     session_opts,
                     &prompt_tokens,
                     gen_count,
                     &selected_backend,
-                    &gold_view,
+                    &InlinePool,
                     cntfrq_hz,
                 ));
             });
             let r = match slot.take() {
                 Some(Ok(r)) => r,
                 Some(Err(msg)) => fail(&mut console, msg),
-                None => fail(&mut console, "4x Gold driver returned no result"),
+                None => fail(&mut console, "1x Gold driver returned no result"),
             };
             let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
             all_parity_ok &= ok;
             print_bench_line(
                 &mut console,
-                "4x Gold L2",
-                gold_workers,
+                "1x Gold   ",
+                1,
                 prompt_len,
                 decode_steps,
                 &r,
@@ -741,118 +1095,158 @@ pub extern "C" fn rust_main(
             Some(r)
         } else {
             None
-        }
-    } else {
-        None
-    };
-
-    let run_all = if all_mask.count_ones() > 1 {
-        let view = SMP_POOL.view(all_mask);
-        let r = match run_timed_generation(
-            &model,
-            session_opts,
-            &prompt_tokens,
-            gen_count,
-            &selected_backend,
-            &view,
-            cntfrq_hz,
-        ) {
-            Ok(r) => r,
-            Err(msg) => fail(&mut console, msg),
         };
-        let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
-        all_parity_ok &= ok;
-        print_bench_line(
-            &mut console,
-            "ALL cores ",
-            view.workers(),
-            prompt_len,
-            decode_steps,
-            &r,
-            base_dec_x100,
-            ok,
-        );
-        Some(r)
-    } else {
-        None
-    };
 
-    // Strict zero-leak reclamation verification across consecutive identical sessions.
-    let (after_prev, s1, s2) = match (&run_1g, &run_4g, &run_all) {
-        (Some(a), Some(b), Some(c)) => (a.after, b, c),
-        (Some(a), None, Some(c)) => (run_1s.after, a, c),
-        (Some(a), Some(b), None) => (run_1s.after, a, b),
-        (None, Some(b), Some(c)) => (run_1s.after, b, c),
-        (None, None, Some(c)) => (baseline, &run_1s, c),
-        (None, Some(b), None) => (baseline, &run_1s, b),
-        (Some(a), None, None) => (baseline, &run_1s, a),
-        (None, None, None) => {
-            let r2 = match run_timed_generation(
+        let run_4g = if let Some(g0) = gold_driver {
+            if gold_mask.count_ones() > 1 {
+                let slot = SyncResultSlot::empty();
+                let gold_workers = gold_mask.count_ones() as usize;
+                SMP_POOL.exec_on_slot(g0, &|| {
+                    let gold_view = SMP_POOL.view_from_driver(g0, gold_mask);
+                    slot.store(run_timed_generation(
+                        &model,
+                        session_opts,
+                        &prompt_tokens,
+                        gen_count,
+                        &selected_backend,
+                        &gold_view,
+                        cntfrq_hz,
+                    ));
+                });
+                let r = match slot.take() {
+                    Some(Ok(r)) => r,
+                    Some(Err(msg)) => fail(&mut console, msg),
+                    None => fail(&mut console, "4x Gold driver returned no result"),
+                };
+                let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
+                all_parity_ok &= ok;
+                print_bench_line(
+                    &mut console,
+                    "4x Gold L2",
+                    gold_workers,
+                    prompt_len,
+                    decode_steps,
+                    &r,
+                    base_dec_x100,
+                    ok,
+                );
+                Some(r)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let run_all = if all_mask.count_ones() > 1 {
+            let view = SMP_POOL.view(all_mask);
+            let r = match run_timed_generation(
                 &model,
                 session_opts,
                 &prompt_tokens,
                 gen_count,
                 &selected_backend,
-                &InlinePool,
+                &view,
                 cntfrq_hz,
             ) {
                 Ok(r) => r,
                 Err(msg) => fail(&mut console, msg),
             };
-            all_parity_ok &= r2.tokens[..r2.token_count] == run_1s.tokens[..run_1s.token_count];
-            let reclaim_res = verify_reclamation_cycle(
-                baseline,
-                baseline,
-                run_1s.after,
-                run_1s.peak_live,
-                run_1s.peak_block,
-                r2.after,
-                r2.peak_live,
-                r2.peak_block,
-            );
-            print_story_and_footer(
+            let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
+            all_parity_ok &= ok;
+            print_bench_line(
                 &mut console,
-                &tokenizer,
-                is_real_model,
-                &run_1s.tokens[..run_1s.token_count],
-                baseline,
-                run_1s.after,
-                r2.after,
-                run_1s.peak_live,
-                run_1s.peak_block,
-                all_parity_ok,
-                reclaim_res.is_ok(),
+                "ALL cores ",
+                view.workers(),
+                prompt_len,
+                decode_steps,
+                &r,
+                base_dec_x100,
+                ok,
             );
-            park()
-        }
-    };
-    let reclaim_res = verify_reclamation_cycle(
-        baseline,
-        after_prev,
-        s1.after,
-        s1.peak_live,
-        s1.peak_block,
-        s2.after,
-        s2.peak_live,
-        s2.peak_block,
-    );
+            Some(r)
+        } else {
+            None
+        };
 
-    print_story_and_footer(
-        &mut console,
-        &tokenizer,
-        is_real_model,
-        &run_1s.tokens[..run_1s.token_count],
-        baseline,
-        s1.after,
-        s2.after,
-        s2.peak_live,
-        s2.peak_block,
-        all_parity_ok,
-        reclaim_res.is_ok(),
-    );
-    park()
+        // Strict zero-leak reclamation verification across consecutive identical sessions.
+        let (after_prev, s1, s2) = match (&run_1g, &run_4g, &run_all) {
+            (Some(a), Some(b), Some(c)) => (a.after, b, c),
+            (Some(a), None, Some(c)) => (run_1s.after, a, c),
+            (Some(a), Some(b), None) => (run_1s.after, a, b),
+            (None, Some(b), Some(c)) => (run_1s.after, b, c),
+            (None, None, Some(c)) => (baseline, &run_1s, c),
+            (None, Some(b), None) => (baseline, &run_1s, b),
+            (Some(a), None, None) => (baseline, &run_1s, a),
+            (None, None, None) => {
+                let r2 = match run_timed_generation(
+                    &model,
+                    session_opts,
+                    &prompt_tokens,
+                    gen_count,
+                    &selected_backend,
+                    &InlinePool,
+                    cntfrq_hz,
+                ) {
+                    Ok(r) => r,
+                    Err(msg) => fail(&mut console, msg),
+                };
+                all_parity_ok &= r2.tokens[..r2.token_count] == run_1s.tokens[..run_1s.token_count];
+                let reclaim_res = verify_reclamation_cycle(
+                    baseline,
+                    baseline,
+                    run_1s.after,
+                    run_1s.peak_live,
+                    run_1s.peak_block,
+                    r2.after,
+                    r2.peak_live,
+                    r2.peak_block,
+                );
+                print_story_and_footer(
+                    &mut console,
+                    &tokenizer,
+                    is_real_model,
+                    &run_1s.tokens[..run_1s.token_count],
+                    baseline,
+                    run_1s.after,
+                    r2.after,
+                    run_1s.peak_live,
+                    run_1s.peak_block,
+                    all_parity_ok,
+                    reclaim_res.is_ok(),
+                );
+                park()
+            }
+        };
+        let reclaim_res = verify_reclamation_cycle(
+            baseline,
+            after_prev,
+            s1.after,
+            s1.peak_live,
+            s1.peak_block,
+            s2.after,
+            s2.peak_live,
+            s2.peak_block,
+        );
+
+        print_story_and_footer(
+            &mut console,
+            &tokenizer,
+            is_real_model,
+            &run_1s.tokens[..run_1s.token_count],
+            baseline,
+            s1.after,
+            s2.after,
+            s2.peak_live,
+            s2.peak_block,
+            all_parity_ok,
+            reclaim_res.is_ok(),
+        );
+        park()
+    }
 }
 
+#[cfg(not(feature = "emmc-gpt-probe"))]
 #[allow(clippy::too_many_arguments)]
 fn print_story_and_footer(
     console: &mut FbConsole<'_>,
@@ -871,7 +1265,7 @@ fn print_story_and_footer(
     tokenizer.decode(tokens, &mut decoded);
     writeln!(
         console,
-        "\n--- GENERATED STORY ({} TOKENS) ---",
+        "\n--- GENERATED TEXT ({} TOKENS) ---",
         tokens.len()
     )
     .ok();
@@ -913,7 +1307,7 @@ fn print_story_and_footer(
         writeln!(console, "\nNOKIA 7.2 BARE-METAL SMP LLM WARN").ok();
     }
     console.set_colors(Color::WHITE, Color::BLACK);
-    writeln!(console, "PARKED IN WFE - HOLD POWER TO REBOOT TO ANDROID").ok();
+    writeln!(console, "PARKED IN WFE - HOLD POWER TO REBOOT").ok();
     flush_fb_barrier();
 }
 

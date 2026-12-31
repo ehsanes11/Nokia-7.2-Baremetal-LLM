@@ -372,3 +372,19 @@ Upper RAM bank `0x1_0000_0000..0x1_fd8c_0000` (~3.96 GiB) has zero `/reserved-me
 ### SoC identity reconciliation
 
 Live `/sys/devices/soc0` (`soc_id=317`, `machine=SDM660`, SMEM `Sdm660LA`/ADSP/CDSP/MPSS) and `/sys/class/kgsl/kgsl-3d0/gpu_model=Adreno512v1` verify the physical SoC is **SDM660**. The live DT root strings (`qcom,sdm636-mtp`) are a DTB labeling artifact in the running kernel paired with `qcom,msm-id=<0x13d 0>` (`317`) so ABL matched it on SDM660 silicon.
+
+
+## Verified SDHCI / eMMC controller nodes (`DTB[2]` & `DTB[3]`, `msm-id=<0x13d 0>`)
+
+Inspected directly from the verified Nokia 7.2 SDM660 DTB (`tmp/nokia-appended.dtb`, `/soc` `#address-cells=<1>`, `#size-cells=<1>`):
+
+- `/aliases`: `sdhc1 = "/soc/sdhci@c0c4000"`, `sdhc2 = "/soc/sdhci@c084000"`.
+- **Internal eMMC (`/soc/sdhci@c0c4000`, `sdhc1`):**
+  - `compatible = "qcom,sdhci-msm-v5"`, `status = "ok"`, `qcom,nonremovable`, `qcom,vdd-io-always-on`, `qcom,large-address-bus`.
+  - `reg = <0x0c0c4000 0x1000>, <0x0c0c5000 0x1000>`, `reg-names = "hc_mem", "cmdq_mem"`.
+  - `qcom,bus-speed-mode = "HS400_1p8v", "HS200_1p8v", "DDR_1p8v"`.
+  - `qcom,clk-rates = <400000 20000000 25000000 50000000 100000000 192000000 384000000>`.
+  - `clock-names = "iface_clk", "core_clk", "ice_core_clk"`; `interrupt-names = "hc_irq", "pwr_irq"`.
+- **Removable microSD (`/soc/sdhci@c084000`, `sdhc2`):**
+  - `compatible = "qcom,sdhci-msm-v5"`, `status = "ok"`, `reg = <0x0c084000 0x1000>`, `reg-names = "hc_mem"`, `qcom,bus-speed-mode = "SDR12", "SDR25", "SDR50", "DDR50", "SDR104"`.
+- Notice `/soc/sdhci@c0c4000` (`hc_mem`) occupies a single 4 KiB page at `0x0c0c_4000..0x0c0c_5000` (inside `L1[0]`, 2 MiB block `0x0c00_0000..0x0c20_0000`), completely disjoint from all RAM (`>= 0x8000_0000`) and all static `/reserved-memory` carveouts (`0x8560_0000..0x9f80_0000`).

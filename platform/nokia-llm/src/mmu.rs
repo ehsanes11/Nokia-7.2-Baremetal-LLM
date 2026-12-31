@@ -25,11 +25,15 @@ use arm64_boot_contract::{PhysicalRange, Reservation};
 
 pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const TWO_MIB: u64 = 2 * 1024 * 1024;
+pub const FOUR_KIB: u64 = 4096;
 pub const L1_START_INDEX: usize = 2; // 0x8000_0000
 pub const L2_TABLE_COUNT: usize = 6; // 0x8000_0000 .. 0x2_0000_0000 (6 GiB)
 pub const RAM_WINDOW_BASE: u64 = (L1_START_INDEX as u64) * GIB;
 pub const RAM_WINDOW_END: u64 = RAM_WINDOW_BASE + (L2_TABLE_COUNT as u64) * GIB;
 
+/// Verified Nokia 7.2 internal eMMC SDHCI controller (`sdhc1 = /soc/sdhci@c0c4000`,
+/// `qcom,sdhci-msm-v5`, `hc_mem = 0x0c0c_4000`, size `0x1000`).
+pub const NOKIA_SDHCI1_BASE: u64 = 0x0c0c_4000;
 /// Verified Nokia 7.2 continuous-splash framebuffer base (`splash_region@9d400000`).
 pub const NOKIA_FB_BASE: u64 = 0x9d40_0000;
 /// 2 MiB-aligned mapping size covering all `1080 * 2340 * 4 = 10,108,800` bytes
@@ -49,6 +53,8 @@ pub const SCTLR_MCI_MASK: u64 = SCTLR_M | SCTLR_C | SCTLR_I;
 
 const DESC_BLOCK: u64 = 0b01;
 const DESC_TABLE: u64 = 0b11;
+const DESC_PAGE: u64 = 0b11;
+const ATTR_IDX_DEVICE: u64 = 0 << 2;
 const ATTR_IDX_NORMAL_WB: u64 = 1 << 2;
 const ATTR_IDX_NORMAL_NC: u64 = 2 << 2;
 const SH_INNER: u64 = 0b11 << 8;
@@ -87,12 +93,17 @@ pub const fn table_descriptor(next_table_phys: u64) -> u64 {
     (next_table_phys & 0x0000_FFFF_FFFF_F000) | DESC_TABLE
 }
 
+pub const fn device_l3_page(base: u64) -> u64 {
+    (base & 0x0000_FFFF_FFFF_F000) | DESC_PAGE | ATTR_IDX_DEVICE | ACCESS_FLAG | PXN | UXN
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MmuError {
     UnsupportedExceptionLevel(u64),
     MmuOrCacheAlreadyEnabled(u64),
     MisalignedPageTable,
     InvalidFramebufferRange,
+    InvalidMmioPage,
     RamOutsideMappedWindow,
     NoMappedRamBlocks,
     FramebufferNotMapped,
@@ -104,6 +115,7 @@ pub struct MmuStats {
     pub ram_wb_2m_blocks: usize,
     pub fb_nc_2m_blocks: usize,
     pub skipped_reserved_2m_blocks: usize,
+    pub device_4k_pages: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +131,8 @@ pub struct MmuReport {
 #[repr(C, align(4096))]
 pub struct IdentityPageTables {
     pub l1: [u64; 512],
+    pub l2_mmio: [u64; 512],
+    pub l3_mmio: [u64; 512],
     pub l2_ram: [[u64; 512]; L2_TABLE_COUNT],
 }
 
@@ -132,18 +146,34 @@ impl IdentityPageTables {
     pub const fn new() -> Self {
         Self {
             l1: [0; 512],
+            l2_mmio: [0; 512],
+            l3_mmio: [0; 512],
             l2_ram: [[0; 512]; L2_TABLE_COUNT],
         }
     }
 
     /// Populate identity-mapped L1/L2 descriptors covering safe FDT RAM banks
-    /// as Normal WB-WA, `fb_range` as Normal Non-Cacheable, and leaving every
-    /// other static reserved-memory / memreserve block unmapped (`0`).
+    /// as Normal WB-WA, `fb_range` as Normal Non-Cacheable, leaving every other
+    /// static reserved-memory / memreserve block unmapped (`0`).
     pub fn populate(
         &mut self,
         ram: &[PhysicalRange],
         reservations: &[Reservation],
         fb_range: PhysicalRange,
+    ) -> Result<MmuStats, MmuError> {
+        self.populate_with_mmio_page(ram, reservations, fb_range, None)
+    }
+
+    /// Same as [`Self::populate`], plus optionally maps ONE exact 4 KiB
+    /// Device-nGnRnE page inside `0x0000_0000..0x4000_0000` (used for verified
+    /// `/soc/sdhci@c0c4000` `hc_mem` while leaving every other low MMIO address
+    /// unmapped).
+    pub fn populate_with_mmio_page(
+        &mut self,
+        ram: &[PhysicalRange],
+        reservations: &[Reservation],
+        fb_range: PhysicalRange,
+        mmio_page_base: Option<u64>,
     ) -> Result<MmuStats, MmuError> {
         let l1_addr = self.l1.as_ptr() as u64;
         if l1_addr & 0xfff != 0 {
@@ -161,8 +191,28 @@ impl IdentityPageTables {
         }
 
         self.l1.fill(0);
+        self.l2_mmio.fill(0);
+        self.l3_mmio.fill(0);
         for table in &mut self.l2_ram {
             table.fill(0);
+        }
+
+        let mut device_4k_pages = 0usize;
+        if let Some(mmio_base) = mmio_page_base {
+            if mmio_base >= GIB || !mmio_base.is_multiple_of(FOUR_KIB) {
+                return Err(MmuError::InvalidMmioPage);
+            }
+            let l2_idx = (mmio_base / TWO_MIB) as usize;
+            let l3_idx = ((mmio_base % TWO_MIB) / FOUR_KIB) as usize;
+            let l2_phys = self.l2_mmio.as_ptr() as u64;
+            let l3_phys = self.l3_mmio.as_ptr() as u64;
+            if (l2_phys & 0xfff) != 0 || (l3_phys & 0xfff) != 0 {
+                return Err(MmuError::MisalignedPageTable);
+            }
+            self.l3_mmio[l3_idx] = device_l3_page(mmio_base);
+            self.l2_mmio[l2_idx] = table_descriptor(l3_phys);
+            self.l1[0] = table_descriptor(l2_phys);
+            device_4k_pages = 1;
         }
 
         let mut table_used = [false; L2_TABLE_COUNT];
@@ -226,6 +276,7 @@ impl IdentityPageTables {
             ram_wb_2m_blocks,
             fb_nc_2m_blocks,
             skipped_reserved_2m_blocks,
+            device_4k_pages,
         })
     }
 }
@@ -268,6 +319,23 @@ pub unsafe fn enable_el1_mmu_and_caches(
     reservations: &[Reservation],
     fb_range: PhysicalRange,
 ) -> Result<MmuReport, MmuError> {
+    // SAFETY: Caller upholds EL1 bring-up invariants with no extra MMIO page.
+    unsafe { enable_el1_mmu_and_caches_with_mmio(ram, reservations, fb_range, None) }
+}
+
+/// Same as [`enable_el1_mmu_and_caches`], additionally mapping one verified
+/// 4 KiB Device-nGnRnE MMIO page (e.g. `/soc/sdhci@c0c4000`).
+///
+/// # Safety
+/// Same invariants as [`enable_el1_mmu_and_caches`]; `mmio_page_base` must be
+/// a verified 4 KiB-aligned SoC peripheral page inside `0x0..0x4000_0000`.
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn enable_el1_mmu_and_caches_with_mmio(
+    ram: &[PhysicalRange],
+    reservations: &[Reservation],
+    fb_range: PhysicalRange,
+    mmio_page_base: Option<u64>,
+) -> Result<MmuReport, MmuError> {
     use core::arch::asm;
     use core::ptr::addr_of_mut;
 
@@ -300,7 +368,7 @@ pub unsafe fn enable_el1_mmu_and_caches(
 
     // SAFETY: Single-core bring-up before MMU activation; exclusive access to static table.
     let tables = unsafe { &mut *addr_of_mut!(PAGE_TABLES) };
-    let stats = tables.populate(ram, reservations, fb_range)?;
+    let stats = tables.populate_with_mmio_page(ram, reservations, fb_range, mmio_page_base)?;
     let ttbr0 = tables.l1.as_ptr() as u64;
 
     // SAFETY: `ttbr0` points to our 4 KiB-aligned identity page tables covering
@@ -462,6 +530,23 @@ mod tests {
         assert_eq!(tables.l2_ram[2][0], normal_wb_l2_block(0x1_0000_0000));
         // Bank 1 unmapped tail >= 0x1_fd80_0000 (L2[5][508..512]) -> UNMAPPED!
         assert_eq!(tables.l2_ram[5][508], 0);
+        assert_eq!(stats.device_4k_pages, 0);
+
+        // Now verify exact 4 KiB Device-nGnRnE mapping for verified `/soc/sdhci@c0c4000`.
+        let stats_mmio = tables
+            .populate_with_mmio_page(&ram, &reservations, fb, Some(NOKIA_SDHCI1_BASE))
+            .unwrap();
+        assert_eq!(stats_mmio.device_4k_pages, 1);
+        assert_eq!(tables.l1[0] & 0b11, DESC_TABLE);
+        assert_eq!(tables.l1[1], 0);
+        assert_eq!(tables.l2_mmio[96] & 0b11, DESC_TABLE);
+        assert_eq!(tables.l2_mmio[95], 0);
+        assert_eq!(tables.l2_mmio[97], 0);
+        assert_eq!(tables.l3_mmio[196], device_l3_page(NOKIA_SDHCI1_BASE));
+        assert_eq!(tables.l3_mmio[195], 0);
+        assert_eq!(tables.l3_mmio[197], 0);
+        // TrustZone block at 0x8560_0000 remains UNMAPPED.
+        assert_eq!(tables.l2_ram[0][43], 0);
     }
 
     #[test]

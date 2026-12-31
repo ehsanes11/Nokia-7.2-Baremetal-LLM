@@ -336,3 +336,17 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
   - `4x Gold L2  (4c)`: `pf=463.13 dec=181.38 tok/s (3.52x) match=OK`
   - `ALL cores   (8c)`: **`pf=801.15 (5.23x) dec=278.90 tok/s (5.42x) match=OK`**
 - `HEAP: peak_live=3591503 B peak_blk=4538496 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
+
+## 2026-12-31 — Phases 1–4 implemented & offline-verified: read-only PIO eMMC driver, GPT probe, and `SmolLM2-135M` Bank 1 loader
+
+### Verified from Real SDM660 DTB (`tmp/nokia-appended.dtb`, `msm-id=<0x13d 0>`)
+
+- Extracted internal eMMC node `/soc/sdhci@c0c4000` (`alias sdhc1`, `compatible="qcom,sdhci-msm-v5"`, `status="ok"`, `qcom,nonremovable`, `reg=<0x0c0c4000 0x1000>, <0x0c0c5000 0x1000>`, `reg-names="hc_mem", "cmdq_mem"`, HS400/HS200/DDR 1.8V, `400 kHz..384 MHz`), matching `ro.boot.bootdevice=c0c4000.sdhci`; recorded in `docs/hardware.md` and `docs/device-tree.md`.
+
+### Implemented & Validated Offline (Pending User Physical Execution)
+
+- `platform/nokia-llm/src/mmu.rs`: added surgical 4 KiB Device-nGnRnE mapping (`L1[0] -> L2[96] -> L3[196]`) strictly for `0x0c0c_4000..0x0c0c_5000` when eMMC features are enabled; all TrustZone/Hyp/Modem/ADSP/CDSP/WLAN carveouts remain unmapped (`0`).
+- `platform/nokia-llm/src/sdhci.rs`: minimal read-only PIO SDHCI driver (`CMD17`, `CMD18`, `CMD12` only; zero write/erase commands; bounded `CNTVCT_EL0` timeouts; fails loudly if ABL did not leave bus power/internal clock active).
+- `platform/nokia-llm/src/gpt.rs` & `platform/nokia-llm/src/model_store.rs` (`#![forbid(unsafe_code)]`): IEEE CRC32-verified GPT parser (`EFI PART`, UTF-16LE `"system_a"` match, LBA bounds) and 512-byte `BMLLMGGF` v1 model container verifier (`GGUF` magic + payload CRC32) with host unit tests.
+- `platform/nokia-llm/src/main.rs` & `scripts/pack-emmc-model.sh`: wired Stage A (`--features emmc-gpt-probe`, read-only LBA 0–33 diagnostic) and Stage B (`--features emmc-model-loader`, 128 MiB Bank 1 heap `0x1_0000_0000`, 2 MiB stacks `0x1_0800_0000`, Bank 1 model buffer `0x1_1000_0000`, 4-way 8-core 32-token benchmark), added both modes to `scripts/validate-portable-crates.sh` (`-D warnings`), and packed/binary-verified `tmp/nokia-emmc-gpt-probe-boot.img`, `tmp/smollm2-135m-emmc.bin`, and `tmp/nokia-smollm2-emmc-boot.img` offline.

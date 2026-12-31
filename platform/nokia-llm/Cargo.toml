@@ -9,6 +9,10 @@ build = "build.rs"
 [features]
 default = []
 baremetal = []
+# Stage A: read-only eMMC GPT diagnostic probe (reads LBA 0..33 only, prints system_a).
+emmc-gpt-probe = ["baremetal"]
+# Stage B: load verified BMLLMGGF GGUF payload from system_a into upper Bank 1 and run 8-core benchmark.
+emmc-model-loader = ["baremetal"]
 
 [lib]
 name = "nokia_llm"

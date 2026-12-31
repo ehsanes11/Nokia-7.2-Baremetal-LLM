@@ -82,7 +82,11 @@
 
 ## Active work
 
-- Explore larger model loading beyond the ~34 MiB ABL initrd slot (`0x8340_0000..0x8560_0000`) — e.g., read-only storage/partition or USB staging to run `SmolLM2-135M-Instruct-Q4_0.gguf` (`91.89 MiB`) and larger models at 8-core bare-metal speed on physical Nokia 7.2.
+- **Phases 1–4 (eMMC large-model loader for `SmolLM2-135M-Instruct-Q4_0.gguf`) implemented & offline-verified (awaiting user physical execution on `boot_b` / `system_a`):**
+  - Verified internal eMMC controller directly from SDM660 DTBs (`DTB[2]` & `DTB[3]`, `msm-id=<0x13d 0>`) in `tmp/nokia-appended.dtb` and `ro.boot.bootdevice=c0c4000.sdhci`: `/soc/sdhci@c0c4000` (`alias sdhc1`, `compatible="qcom,sdhci-msm-v5"`, `qcom,nonremovable`, `hc_mem = 0x0c0c_4000` / `0x1000`, `cmdq_mem = 0x0c0c_5000` / `0x1000`).
+  - Extended `platform/nokia-llm/src/mmu.rs` to map **only** the single 4 KiB page `0x0c0c_4000..0x0c0c_5000` (`L1[0] -> L2[96] -> L3[196]`) as Device-nGnRnE (`Attr0=0x00`, PXN+UXN) when eMMC features are enabled, keeping all other low MMIO and all TrustZone/Hyp/Modem/ADSP/CDSP/WLAN carveouts unmapped (`0`).
+  - Added read-only PIO SDHCI driver (`platform/nokia-llm/src/sdhci.rs`, `CMD17`/`CMD18`/`CMD12` only, bounded `CNTVCT_EL0` timeouts, zero write/erase opcodes), host-tested GPT parser (`platform/nokia-llm/src/gpt.rs`, `EFI PART` + CRC32 + UTF-16LE `"system_a"` match), and `BMLLMGGF` v1 container verifier (`platform/nokia-llm/src/model_store.rs`, CRC32 + `GGUF` magic) plus host packer `scripts/pack-emmc-model.sh`.
+  - Built and binary-verified Stage A (`tmp/nokia-emmc-gpt-probe-boot.img`, read-only GPT probe, `image_size=0x36000`) and Stage B (`tmp/smollm2-135m-emmc.bin` + `tmp/nokia-smollm2-emmc-boot.img`, 128 MiB Bank 1 heap + 2 MiB stacks at `0x1_0800_0000` + Bank 1 model buffer at `0x1_1000_0000` + 4-way 8-core 32-token benchmark, `image_size=0x146000`) offline; physical execution on Nokia 7.2 awaits user approval.
 
 ## Test and validation results
 

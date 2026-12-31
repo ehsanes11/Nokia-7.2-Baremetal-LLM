@@ -176,3 +176,18 @@ After overriding `platform_api::WorkerPool::run_chunked` and `run_chunked_bytes`
 - `IMG: base=0x80080000 size=0x146000 relocs=1551`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x100000000 size=64 MiB stacks=0x104000000 (Bank 1)`.
 - `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `INITRD: 0x83400000..0x846318e0 (19077344 B)`, `MODEL: vocab=32000 layers=6 dim=288 load=54226 us`.
 - `HEAP: peak_live=3591503 B peak_blk=4538496 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
+
+## Verified eMMC / SDHCI controller from SDM660 DTB (`tmp/nokia-appended.dtb`, `msm-id=<0x13d 0>`)
+
+Extracted directly from both SDM660 DTBs (`DTB[2]` and `DTB[3]`, `/soc` `#address-cells=<1>`, `#size-cells=<1>`):
+
+| Property | `sdhc1` (internal eMMC) | `sdhc2` (removable microSD) |
+|---|---|---|
+| DT path & alias | `/soc/sdhci@c0c4000` (`alias sdhc1`) | `/soc/sdhci@c084000` (`alias sdhc2`) |
+| `compatible` | `qcom,sdhci-msm-v5` | `qcom,sdhci-msm-v5` |
+| `status` | `ok` | `ok` |
+| `reg` / `reg-names` | `hc_mem = 0x0c0c_4000` (`0x1000`), `cmdq_mem = 0x0c0c_5000` (`0x1000`) | `hc_mem = 0x0c08_4000` (`0x1000`) |
+| Media & speed modes | `qcom,nonremovable`; `HS400_1p8v`, `HS200_1p8v`, `DDR_1p8v` | Removable; `SDR12`, `SDR25`, `SDR50`, `DDR50`, `SDR104` |
+| Clock rates (`qcom,clk-rates`) | `400 kHz .. 384 MHz` (`iface_clk`, `core_clk`, `ice_core_clk`) | `400 kHz .. 200 MHz` (`iface_clk`, `core_clk`) |
+| Voltages | `vdd = 2.95 V`, `vdd-io = 1.8 V` (`vdd-io-always-on`) | `vdd = 2.95 V`, `vdd-io = 1.8–2.95 V` |
