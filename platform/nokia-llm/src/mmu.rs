@@ -511,6 +511,41 @@ pub unsafe fn clean_dcache_to_poc(base: usize, len: usize) {
     }
 }
 
+/// Clean and invalidate a memory range `[base, base + len)` to Point of
+/// Coherency (`dc civac` + `dsb sy`). Used around non-coherent 64-bit ADMA2
+/// DMA buffers (64-byte-aligned static bounce buffer) before and after DMA.
+///
+/// # Safety
+/// Caller must ensure `[base, base + len)` is mapped Normal memory exclusively
+/// owned by the caller and aligned to cache-line boundaries so adjacent data is
+/// not disturbed.
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn clean_invalidate_dcache_to_poc(base: usize, len: usize) {
+    use core::arch::asm;
+
+    let ctr_el0: u64;
+    // SAFETY: `CTR_EL0` is readable at EL1 with no side effects.
+    unsafe {
+        asm!("mrs {}, ctr_el0", out(reg) ctr_el0, options(nomem, nostack, preserves_flags));
+    }
+    let dminline_log2_words = ((ctr_el0 >> 16) & 0xf) as usize;
+    let line_bytes = 4usize << dminline_log2_words;
+    let start = base & !(line_bytes - 1);
+    let end = base.saturating_add(len);
+    let mut addr = start;
+    while addr < end {
+        // SAFETY: Caller guarantees `[base, base + len)` is exclusively owned mapped memory.
+        unsafe {
+            asm!("dc civac, {}", in(reg) addr, options(nostack, preserves_flags));
+        }
+        addr = addr.saturating_add(line_bytes);
+    }
+    // SAFETY: Complete cache maintenance before DMA start or CPU reads after DMA.
+    unsafe {
+        asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
 /// Clean the static EL1 identity page tables to Point of Coherency before
 /// starting secondary CPUs.
 ///

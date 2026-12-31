@@ -428,11 +428,13 @@ fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
     .ok();
     writeln!(
         console,
-        " pre: xfer={:#06x} blksz={:#06x} blkcnt={:#06x} sdma32={:#010x}",
+        " pre: xfer={:#06x} blksz={:#06x} blkcnt={:#06x} adma={:#x}:{:#010x} aerr={:#x}",
         raw_snap.transfer_mode,
         raw_snap.block_size,
         raw_snap.block_count,
-        raw_snap.sdma_or_blkcnt32
+        raw_snap.adma_addr_hi,
+        raw_snap.adma_addr_lo,
+        raw_snap.adma_err
     )
     .ok();
     writeln!(
@@ -452,7 +454,7 @@ fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
     let sdhci = match unsafe { ReadOnlySdhci::attach(NOKIA_SDHCI1_BASE, cntfrq_hz) } {
         Ok(s) => s,
         Err(e) => {
-            writeln!(console, "SDHCI attach err: {e:?}").ok();
+            writeln!(console, "SDHCI attach err: {e:x?}").ok();
             fail(console, "SDHCI not powered/clocked by ABL");
         }
     };
@@ -471,16 +473,23 @@ fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
 
     let mut lba0 = [0u8; SECTOR_BYTES];
     if let Err(e) = sdhci.read_sector(0, &mut lba0) {
-        writeln!(console, "CMD17 LBA 0 err: {e:?}").ok();
+        writeln!(console, "CMD17 LBA 0 err: {e:x?}").ok();
         fail(console, "failed reading protective MBR (LBA 0)");
     }
     let mbr_sig = u16::from_le_bytes([lba0[510], lba0[511]]);
-    writeln!(console, "LBA 0 (MBR): sig={:#06x}", mbr_sig).ok();
+    writeln!(
+        console,
+        "LBA 0 (MBR): sig={:#06x} b0..8={:02x?}",
+        mbr_sig,
+        &lba0[0..8]
+    )
+    .ok();
+    writeln!(console, " b440..448={:02x?}", &lba0[440..448]).ok();
     flush_fb_barrier();
 
     let mut lba1 = [0u8; SECTOR_BYTES];
     if let Err(e) = sdhci.read_sector(1, &mut lba1) {
-        writeln!(console, "CMD17 LBA 1 err: {e:?}").ok();
+        writeln!(console, "CMD17 LBA 1 err: {e:x?}").ok();
         fail(console, "failed reading GPT header (LBA 1)");
     }
     let hdr = match parse_gpt_header(&lba1) {
