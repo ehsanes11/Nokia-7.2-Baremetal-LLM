@@ -1,0 +1,39 @@
+[package]
+name = "nokia-probe"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+build = "build.rs"
+
+[features]
+default = []
+baremetal = []
+# Explicit opt-in to the verified Nokia 7.2 DT continuous-splash buffer
+# (`splash_region@9d400000`, 35 MiB, Tianma FT8719 1080x2340 video-mode panel).
+splash-9d400000 = []
+# Explicit pixel-format selection for first-boot visual verification (choose
+# exactly one when building the baremetal binary).
+fmt-rgb888 = []
+fmt-bgr888 = []
+fmt-xrgb8888 = []
+fmt-xbgr8888 = []
+fmt-bgrx8888 = []
+# Optional explicit stride override matching Linux fb0 (4352 bytes/row for 32-bit
+# formats). When omitted, stride is tight (`width * bytes_per_pixel`).
+stride-4352 = []
+
+[lib]
+name = "nokia_probe"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nokia-probe"
+path = "src/main.rs"
+required-features = ["baremetal", "splash-9d400000"]
+
+[dependencies]
+arm64-boot-contract = { path = "../../crates/arm64-boot-contract" }
+arm64-feature-policy = { path = "../../crates/arm64-feature-policy" }
+fb-console = { path = "../../crates/fb-console" }
+fdt-memory-map = { path = "../../crates/fdt-memory-map" }

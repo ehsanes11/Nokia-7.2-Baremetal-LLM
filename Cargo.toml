@@ -6,6 +6,7 @@ members = [
     "crates/fb-console",
     "crates/fdt-memory-map",
     "crates/portable-runtime",
+    "platform/nokia-probe",
     "qemu/kernel",
 ]
 exclude = ["vendor/baremetal-llm-core"]

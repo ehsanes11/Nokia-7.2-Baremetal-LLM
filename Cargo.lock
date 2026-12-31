@@ -97,6 +97,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nokia-probe"
+version = "0.1.0"
+dependencies = [
+ "arm64-boot-contract",
+ "arm64-feature-policy",
+ "fb-console",
+ "fdt-memory-map",
+]
+
+[[package]]
 name = "paged-weights"
 version = "0.1.0"
 dependencies = [
