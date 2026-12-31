@@ -176,3 +176,21 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 - The portable allocator still needs a target-owned pointer mapping and synchronization policy before it can back `alloc` on bare metal.
 - No local kernel currently consumes the new runtime crate. QEMU `virt` bring-up is the next implementation stage; Nokia remains blocked by unresolved boot/DTB provenance and no proven mapping contract.
 - The actual GGUF/tokenizer/transformer pipeline is not yet part of this workspace. Previously executed upstream synthetic inference tests are not evidence for this runtime or a QEMU inference target.
+
+## 2026-12-31 — baseline cleanup, NEON parity, reclaiming heap, EL1 MMU/caches, timers, and portable orchestration
+
+### Implemented
+
+- Audited repository state, fixed non-interactive QEMU output stalling in `scripts/qemu-memory-smoke.sh` (`-display none -monitor none -serial stdio </dev/null`), deleted 3 orphaned per-crate `Cargo.lock` files, corrected UART `interrupt-map` transcription typos and `0xe1` phandle status, fixed `synthetic_qwen35.gguf` byte size (`20,096`), and refreshed `docs/known-limitations.md`. Created 3 local baseline commits (`233de25`, `5004c5a`, `b022bb0`).
+- Added `common_features` to `crates/arm64-feature-policy`, probed EL1 `ID_AA64PFR0_EL1`/`ISAR0`/`ISAR1` in `qemu/kernel`, dispatched `backend-aarch64` (`aarch64-neon`), and verified Scalar-vs-NEON parity inside QEMU (`b4ff5f3`).
+- Replaced the leak-only `BumpHeap` with `BoundedHeap` (address-sorted coalescing free-list `GlobalAlloc` with live/block/peak/conservation accounting), extended QEMU parity to prefill + 4 autoregressive decode steps (5 tokens), and verified deterministic peak and zero-leak reclamation across two consecutive bounded sessions (`e74b0f2`).
+- Audited vendored `baremetal-llm-core` and added `docs/model-compatibility.md` detailing supported GGUF architectures, quantizations, tokenizer modes, memory sizing, and smallest open-weight candidate models without downloading weights (`7e0047f`).
+- Implemented EL1 identity-mapped MMU (`L1[0]` Device-nGnRnE + FDT-driven `L2` 2 MiB Normal WB-WA Inner-Shareable blocks), I-cache/D-cache activation with barriers and TLB/I-cache invalidation (`qemu/kernel/src/mmu.rs`), and `CNTFRQ_EL0`/`CNTVCT_EL0` prefill/decode timing (`qemu/kernel/src/timer.rs`) on QEMU `virt` (`f65cdb5`).
+- Extracted hardware-independent runtime helpers (`FeatureGate`, `SelectedBackend`, `run_bounded_session`, `verify_multistep_parity`, `TimingTelemetry`, `HeapTelemetry`, `verify_reclamation_cycle`, `RunTelemetry`) into `#![no_std]` / `#![forbid(unsafe_code)]` `crates/portable-runtime` with unit tests (`e738448`).
+- Updated `docs/PROJECT_STATUS.md` (including the Nokia 7.2 hardware-gate checklist), `docs/qemu-memory-and-inference.md`, and this log.
+
+### Validation
+
+- `bash scripts/validate-portable-crates.sh`: **passed (exit 0)** at every milestone. Final suite: 48 workspace tests passed (0 failed), 89 vendored core tests passed (2 ignored), `rustfmt --check`, Clippy `-D warnings` (host + baremetal), `aarch64-unknown-none` check, and QEMU `virt` smoke (`MMU CACHE ENABLE PASS`, `CPU FEATURE DECODE PASS`, `BACKEND SELECTION PASS`, `SCALAR VS NEON MULTISTEP PARITY PASS`, `SCALAR VS NEON PARITY PASS`, `TIMER BENCHMARK PASS`, `HEAP RECLAMATION ZERO-LEAK PASS`, `bounded heap exhaustion check=PASS`, `BMLLM QEMU MEMORY CONTRACT PASS`).
+- `git diff --check`: **passed**.
+- No Nokia device commands were executed, no partitions were touched, no Nokia hardware addresses were fabricated, no external model files were downloaded, and no commits were pushed.

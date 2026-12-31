@@ -1,10 +1,10 @@
 # Project status
 
-**Current phase:** Phase 0 evidence closure; Phase 2 portable runtime and Phase 3 QEMU baseline validated; Phase 6 synthetic inference demonstration started
+**Current phase:** Phase 0 evidence closure (hardware-gated); Phase 2–3 portable runtime + QEMU `virt` MMU/cache/NEON/reclamation/timer baseline validated; real-model download gated on user approval
 
-**Verified milestones:** Phase 1 reference analysis and host baseline complete; Phase 2 architecture draft complete; three independent `no_std` host-side contract crates pass host tests, Clippy, and AArch64 compile checks
+**Verified milestones:** Phase 1 reference analysis and host baseline complete; Phase 2 portable architecture + GGUF compatibility matrix complete; all portable `no_std` crates and QEMU `virt` EL1 bare-metal runtime (MMU + I/D-caches, `BoundedHeap` zero-leak reclamation, EL1 ID-register probing, `backend-aarch64` NEON multi-step parity, `CNTFRQ_EL0`/`CNTVCT_EL0` timing) pass host tests, Clippy `-D warnings`, AArch64 cross-checks, and QEMU smoke validation
 
-**Last updated:** 2026-12-29
+**Last updated:** 2026-12-31
 
 ## Completed work
 
@@ -38,6 +38,11 @@
 - Generated `tests/fixtures/synthetic_qwen35.gguf` (20,096 bytes, no pretrained content) from the upstream fixture test. QEMU prefill/decode produced token ID 2 and decoded `t2`.
 - All three crates passed focused Clippy with `-D warnings` and `cargo check` for `aarch64-unknown-none`. No live phone FDT was used by these tests.
 - Added `docs/boot-contract.md` and `docs/cpu-feature-policy.md`; updated the Phase 0 reports, system architecture, README, and this status document.
+- Audited vendored `baremetal-llm-core` (`model-format`, `tokenizer`, `compute`, `inference-core`, `backend-scalar`, `backend-aarch64`) and documented exact GGUF architectures, quantizations, tokenizer modes, memory sizing, and smallest open-weight candidate models in `docs/model-compatibility.md` (no model weights downloaded).
+- Wired EL1 CPU feature register probing (`ID_AA64PFR0_EL1`, `ID_AA64ISAR0_EL1`, `ID_AA64ISAR1_EL1`) through `arm64-feature-policy` (`common_features` + `select_backend_for_pool`) into `backend-aarch64` (`aarch64-neon`) on QEMU `virt`, verified against `backend-scalar` across prefill + 4 autoregressive decode steps (5 tokens).
+- Replaced the leak-only `BumpHeap` in `qemu/kernel` with `BoundedHeap`, a coalescing free-list `GlobalAlloc` with exact live/block/peak/conservation accounting; verified deterministic peak usage and zero-leak reclamation back to the model/tokenizer baseline across two consecutive bounded `Session` runs.
+- Implemented minimal AArch64 EL1 identity-mapped page tables (`L1[0]` Device-nGnRnE for QEMU MMIO, `L2` 2 MiB Normal WB-WA Inner-Shareable blocks mapped from FDT RAM), enabled MMU + I-cache + D-cache with barriers/TLB/I-cache invalidation, and added `CNTFRQ_EL0`/`CNTVCT_EL0` timing around prefill and decode on QEMU `virt`.
+- Extracted hardware-independent runtime orchestration (`FeatureGate`, `SelectedBackend`, `run_bounded_session`, `verify_multistep_parity`, `TimingTelemetry`, `HeapTelemetry`, `verify_reclamation_cycle`, `RunTelemetry`) into `#![no_std]` / `#![forbid(unsafe_code)]` `crates/portable-runtime`.
 
 ## Active work
 
@@ -68,9 +73,30 @@
 - `cargo check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none`: **passed**.
 - `cargo fmt --all -- --check`: **passed**.
 - QEMU model-free self-test: **passed** with networking disabled, exit 0 and `BMLLM: SELFTEST PASS`. The upstream wrapper fails until `ipxe-qemu` supplies `efi-virtio.rom`.
-- QEMU pretrained-model inference parity: **not run**; model weights were not downloaded.
-- This session ran one read-only ADB property/kernel query. An initial sandbox attempt failed because it could not bind port 5037; the approved host-context retry succeeded. No model weights were downloaded and no APK was installed.
-- No inference or bare-metal execution has been demonstrated on the Nokia 7.2.
+- `bash scripts/validate-portable-crates.sh` (2026-12-31): **passed (exit 0)** across all checks:
+  - `cargo +1.94.0 fmt --all -- --check`: **passed**.
+  - `cargo +1.94.0 test --workspace --locked --offline`: **passed**, 48 unit/integration tests (`arm64-boot-contract`: 11, `arm64-feature-policy`: 6, `bmllm_qemu_memory_kernel` heap/mmu unit tests: 5, `host_fixture`: 2, `fdt-memory-map`: 14, `portable-runtime`: 10), zero failures.
+  - `cargo +1.94.0 clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo +1.94.0 check --workspace --target aarch64-unknown-none --locked --offline`: **passed**.
+  - Vendored core (`model-format`, `tokenizer`, `backend-scalar`, `inference-core` synthetic): **passed** (87 + 2 passed, 2 ignored).
+  - `qemu/kernel` bare-metal Clippy (`aarch64-unknown-none`, `--features baremetal`, `-D warnings`): **passed**.
+  - `bash scripts/qemu-memory-smoke.sh` (QEMU `virt`, `-cpu cortex-a57`, `-m 256M`, emulator-only): **passed**. Measured emulator metrics:
+    - EL1 MMU + I/D-cache: `el=1`, `sctlr=0xc5183d`, `mair=0xff00`, `tcr=0x400803519`, `mapped_2m_blocks=128` (`MMU CACHE ENABLE PASS`).
+    - CPU ID & policy: `pfr0=0x1000022`, `isar0=0x11120`, `isar1=0x0` → `neon=true`, `fp16=dotprod=i8mm=sve=false` → `selected-backend=aarch64-neon` (`CPU FEATURE DECODE PASS`, `BACKEND SELECTION PASS`).
+    - Multi-step Scalar-vs-NEON parity (prefill + 4 decode steps): `prefill_max_diff=3.576279e-7`, `decode_max_diff=9.536743e-7`, `tokens=[2, 2, 2, 2, 2]`, `decoded="t2t2t2t2t2"` (`SCALAR VS NEON MULTISTEP PARITY PASS`, `SCALAR VS NEON PARITY PASS`).
+    - Generic timer (`CNTFRQ_EL0=62,500,000 Hz`): `scalar_prefill_us=16570` (`1,035,678` ticks), `scalar_decode_us=1473` (`92,102` ticks), `neon_prefill_us=5950` (`371,930` ticks), `neon_decode_us=1554` (`97,140` ticks) (`TIMER BENCHMARK PASS`).
+    - Reclaiming heap (`64 MiB` arena): `baseline_live=11,184`, `s1_peak_live=53,576`, `s2_peak_live=53,576`, `s1_peak_block=57,520`, `s2_peak_block=57,520`, `after_s1_live=11,184`, `after_s2_live=11,184`, `free_bytes=67,095,840`, `free_blocks=1`, `allocs=1,139`, `deallocs=1,069` (`HEAP RECLAMATION ZERO-LEAK PASS`, `bounded heap exhaustion check=PASS`, `BMLLM QEMU MEMORY CONTRACT PASS`).
+- QEMU pretrained-model inference parity: **not run**; external model download requires explicit user approval (recommended candidates in `docs/model-compatibility.md`).
+- No inference or bare-metal execution has been demonstrated on the physical Nokia 7.2.
+
+## Nokia 7.2 Hardware-Gate Checklist (Required Before `platform-nokia`)
+
+Do not implement `platform-nokia`, invent register addresses, or attempt a device boot until every item below is closed with verified evidence:
+
+- [ ] **SoC identity (SDM636 vs. SDM660):** Reconcile live DT root (`qcom,sdm636-mtp`) against `ro.board.platform=sdm660`, live `qcom,msm-id=<0x13d 0>`, and `/soc/pinctrl@03000000` (`qcom,sdm660-pinctrl`).
+- [ ] **Raw `/sys/firmware/fdt` & complete dynamic reserved-memory map:** Obtain an authorized complete FDT (or verified exact booted DTB) and resolve all dynamic `/reserved-memory` pools, firmware/secure/shared-memory carveouts, and actual usable RAM banks so `MemoryPlan::from_fdt` does not fail closed on unresolved reservations.
+- [ ] **Bootloader entry contract (EL / MMU / caches / registers / image format):** Verify exact Nokia ABL handoff for custom RAM-only `fastboot boot` (accepted Android boot image header version, kernel/DTB load addresses, entry EL1 vs. EL2, MMU/cache state, `x0–x3` contract, and non-destructive recovery path).
+- [ ] **Verified physical console / output route:** Resolve the discrepancy between `chosen/bootargs` (`console=ttyMSM0`, `earlycon=msm_serial_dm,0xc170000` on disabled node) and enabled `/soc/uart@c1af000` (`msm_serial_hs`, suspended, pins muxed to `gpio`), or establish a verified framebuffer/display output contract.
+- [ ] **Exact `4.4.205-black_caps+` kernel & booted DTB provenance:** Match the running 2024-09-01 kernel binary/config and selected DTB to an authenticated build manifest/source commit rather than predated FIH/Longcheer candidates.
 
 ## Technical decisions
 
