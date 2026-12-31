@@ -1,0 +1,11 @@
+[package]
+name = "arm64-feature-policy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+description = "Pure AArch64 feature-register decoding and conservative backend selection"
+
+[lib]
+path = "src/lib.rs"
+

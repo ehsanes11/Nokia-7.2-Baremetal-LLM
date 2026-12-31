@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/arm64-boot-contract",
+    "crates/arm64-feature-policy",
+    "crates/fdt-memory-map",
+    "crates/portable-runtime",
+    "qemu/kernel",
+]
+exclude = ["vendor/baremetal-llm-core"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.94"

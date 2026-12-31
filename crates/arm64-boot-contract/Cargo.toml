@@ -1,0 +1,11 @@
+[package]
+name = "arm64-boot-contract"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+description = "Validated AArch64 FDT handoff and RAM reservation planning primitives"
+
+[lib]
+path = "src/lib.rs"
+

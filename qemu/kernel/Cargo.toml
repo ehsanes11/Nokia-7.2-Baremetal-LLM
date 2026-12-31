@@ -1,0 +1,27 @@
+[package]
+name = "bmllm-qemu-memory-kernel"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+build = "build.rs"
+
+[features]
+default = []
+baremetal = []
+
+[[bin]]
+name = "bmllm-qemu-memory-kernel"
+path = "src/main.rs"
+required-features = ["baremetal"]
+
+[dependencies]
+arm64-boot-contract = { path = "../../crates/arm64-boot-contract" }
+fdt-memory-map = { path = "../../crates/fdt-memory-map" }
+portable-runtime = { path = "../../crates/portable-runtime" }
+backend-scalar = { path = "../../vendor/baremetal-llm-core/backends/scalar" }
+inference-core = { path = "../../vendor/baremetal-llm-core/crates/inference-core" }
+model-format = { path = "../../vendor/baremetal-llm-core/crates/model-format" }
+platform-api = { path = "../../vendor/baremetal-llm-core/crates/platform-api" }
+tokenizer = { path = "../../vendor/baremetal-llm-core/crates/tokenizer" }
+

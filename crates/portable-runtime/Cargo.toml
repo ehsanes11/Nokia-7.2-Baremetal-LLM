@@ -1,0 +1,11 @@
+[package]
+name = "portable-runtime"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+description = "No-allocation memory planning and bounded physical-region allocation"
+
+[dependencies]
+arm64-boot-contract = { path = "../arm64-boot-contract" }
+fdt-memory-map = { path = "../fdt-memory-map" }
