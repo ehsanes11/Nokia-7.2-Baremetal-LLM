@@ -355,12 +355,6 @@ pub mod baremetal {
     use core::mem::size_of;
     use core::ptr::{addr_of, addr_of_mut};
 
-    #[repr(C, align(4096))]
-    struct SecondaryStacks([[u8; SECONDARY_STACK_BYTES]; MAX_WORKERS]);
-
-    static mut SECONDARY_STACKS: SecondaryStacks =
-        SecondaryStacks([[0u8; SECONDARY_STACK_BYTES]; MAX_WORKERS]);
-
     #[unsafe(no_mangle)]
     pub static mut SECONDARY_BOOT_ARGS: SecondaryBootArgs = SecondaryBootArgs::zeroed();
 
@@ -482,17 +476,23 @@ pub mod baremetal {
         }
     }
 
-    /// Bring up secondary CPUs discovered in `topology` via PSCI 1.0 SMC.
+    /// Bring up secondary CPUs discovered in `topology` via PSCI 1.0 SMC,
+    /// placing their dedicated 64 KiB stacks inside a caller-owned mapped RAM
+    /// region at `stacks_region_base` (at least `MAX_WORKERS * SECONDARY_STACK_BYTES`
+    /// bytes, e.g. in upper Bank 1) so `.bss` and `image_size` stay compact.
     /// Fails gracefully to single-core if `/psci` is missing, `PSCI_VERSION < 1.0`,
     /// or any individual `CPU_ON_64` fails/times out.
     ///
     /// # Safety
     /// Must be called once on the primary boot core (slot 0) after
-    /// `enable_el1_mmu_and_caches` has succeeded.
+    /// `enable_el1_mmu_and_caches` has succeeded, with `[stacks_region_base,
+    /// stacks_region_base + MAX_WORKERS * SECONDARY_STACK_BYTES)` mapped Normal
+    /// WB-WA and exclusively owned for secondary core stacks.
     pub unsafe fn bring_up_secondaries(
         topology: &SmpTopology,
         mmu: &MmuReport,
         cntfrq_hz: u64,
+        stacks_region_base: u64,
     ) -> SmpBringupReport {
         // Record primary core in slot 0 unconditionally.
         let primary_mpidr = read_mpidr_affinity();
@@ -525,17 +525,18 @@ pub mod baremetal {
             return report;
         }
 
-        // Populate `SECONDARY_BOOT_ARGS` and clean both it and `PAGE_TABLES` to PoC.
-        // SAFETY: Single-core primary setup before any secondary is powered on.
+        // Populate `SECONDARY_BOOT_ARGS` with Bank 1 stacks and clean both it
+        // and `PAGE_TABLES` to PoC before issuing any PSCI `CPU_ON_64` SMC.
+        // SAFETY: Single-core primary setup; caller guarantees `stacks_region_base`
+        // is exclusively owned mapped Normal WB-WA RAM.
         unsafe {
             let args = &mut *addr_of_mut!(SECONDARY_BOOT_ARGS);
             args.mair_el1 = mmu.mair_el1;
             args.tcr_el1 = mmu.tcr_el1;
             args.ttbr0_el1 = mmu.ttbr0_el1;
             args.sctlr_el1 = mmu.sctlr_el1;
-            let stacks_base = addr_of!(SECONDARY_STACKS) as u64;
             for slot in 0..MAX_WORKERS {
-                let top = stacks_base + ((slot + 1) as u64) * (SECONDARY_STACK_BYTES as u64);
+                let top = stacks_region_base + ((slot + 1) as u64) * (SECONDARY_STACK_BYTES as u64);
                 args.stacks_top[slot] = top & !0xf;
             }
             clean_dcache_to_poc(

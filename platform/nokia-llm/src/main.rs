@@ -38,7 +38,9 @@ use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits};
 use nokia_llm::fdt_smp::parse_smp_topology;
 use nokia_llm::heap::{recommended_heap_bytes, select_upper_bank_heap, BoundedHeap};
-use nokia_llm::mmu::{enable_el1_mmu_and_caches, NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK};
+use nokia_llm::mmu::{
+    enable_el1_mmu_and_caches, NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK, TWO_MIB,
+};
 use nokia_llm::smp::baremetal::{bring_up_secondaries, SMP_POOL};
 use nokia_llm::smp::MAX_WORKERS;
 use nokia_llm::timer::{read_cntfrq_el0, read_cntvct_el0, ticks_to_us};
@@ -424,41 +426,7 @@ pub extern "C" fn rust_main(
     .ok();
     flush_fb_barrier();
 
-    // 4. PSCI 1.0 SMC secondary bring-up using dynamic FDT MPIDRs & shared MMU tables.
-    // SAFETY: MMU is active on primary; `bring_up_secondaries` cleans boot args
-    // and page tables to PoC before issuing verified `smc #0` `CPU_ON_64`.
-    let smp_rep = unsafe { bring_up_secondaries(&smp_topo, &mmu, cntfrq_hz) };
-    let psci_maj = (smp_rep.psci_version_raw >> 16) & 0xffff;
-    let psci_min = smp_rep.psci_version_raw & 0xffff;
-    writeln!(
-        &mut console,
-        "PSCI v{psci_maj}.{psci_min} ({:#x}): online={}/{} ({}G+{}S) fail={} to={}",
-        smp_rep.psci_version_raw,
-        smp_rep.online_count,
-        smp_rep.dt_cpus_found,
-        smp_rep.gold_online_count,
-        smp_rep.silver_online_count,
-        smp_rep.failed_on_calls,
-        smp_rep.timed_out_cores
-    )
-    .ok();
-
-    // 5. Fail-closed CPU feature intersection across EVERY online core.
-    let mut online_features = [CpuFeatures::default(); MAX_WORKERS];
-    let feat_count = SMP_POOL.collect_online_features(&mut online_features);
-    let gate = FeatureGate::from_per_core(&online_features[..feat_count]);
-    let selected_backend = gate.select_backend();
-    writeln!(
-        &mut console,
-        "POLICY ({feat_count} cores): neon={} dotprod={} backend={}",
-        u8::from(gate.common_features().neon),
-        u8::from(gate.common_features().dotprod),
-        selected_backend.name()
-    )
-    .ok();
-    flush_fb_barrier();
-
-    // 6. Plan free RAM and initialize scaled 64/128 MiB BoundedHeap strictly in upper Bank 1.
+    // 4. Plan free RAM in upper Bank 1: `heap_bytes` for BoundedHeap + 2 MiB for secondary stacks.
     let objects = BootObjects {
         kernel_image: PhysicalRange::new(image_base, image_size),
         fdt_blob: PhysicalRange::new(fdt_ptr as u64, fdt_size as u64),
@@ -481,9 +449,12 @@ pub extern "C" fn rust_main(
         Ok(p) => p,
         Err(_) => fail(&mut console, "MemoryPlan rejected live FDT"),
     };
-    let Some(heap_range) = select_upper_bank_heap(plan.regions(), heap_bytes) else {
-        fail(&mut console, "no heap extent available in upper Bank 1");
+    let total_bank1_bytes = heap_bytes + TWO_MIB;
+    let Some(bank1_arena) = select_upper_bank_heap(plan.regions(), total_bank1_bytes) else {
+        fail(&mut console, "no Bank 1 arena available for heap + stacks");
     };
+    let heap_range = PhysicalRange::new(bank1_arena.base, heap_bytes);
+    let secondary_stacks_base = bank1_arena.base + heap_bytes;
     // SAFETY: `heap_range` is 2 MiB-aligned inside upper Bank 1, mapped Normal WB-WA.
     if !unsafe { HEAP.initialize(heap_range.base, heap_range.size) } {
         fail(&mut console, "BoundedHeap initialization failed");
@@ -495,11 +466,49 @@ pub extern "C" fn rust_main(
     }
     writeln!(
         &mut console,
-        "HEAP: base={:#x} size={} MiB (Bank 1, bounds=PASS)",
+        "HEAP: base={:#x} size={} MiB stacks={:#x} (Bank 1)",
         heap_range.base,
-        heap_range.size / (1024 * 1024)
+        heap_range.size / (1024 * 1024),
+        secondary_stacks_base
     )
     .ok();
+    flush_fb_barrier();
+
+    // 5. PSCI 1.0 SMC secondary bring-up using dynamic FDT MPIDRs & Bank 1 stacks.
+    // SAFETY: MMU is active on primary; `secondary_stacks_base` owns 2 MiB of
+    // mapped Normal WB-WA Bank 1 RAM; `bring_up_secondaries` cleans boot args
+    // and page tables to PoC before issuing verified `smc #0` `CPU_ON_64`.
+    let smp_rep =
+        unsafe { bring_up_secondaries(&smp_topo, &mmu, cntfrq_hz, secondary_stacks_base) };
+    let psci_maj = (smp_rep.psci_version_raw >> 16) & 0xffff;
+    let psci_min = smp_rep.psci_version_raw & 0xffff;
+    writeln!(
+        &mut console,
+        "PSCI v{psci_maj}.{psci_min} ({:#x}): online={}/{} ({}G+{}S) fail={} to={}",
+        smp_rep.psci_version_raw,
+        smp_rep.online_count,
+        smp_rep.dt_cpus_found,
+        smp_rep.gold_online_count,
+        smp_rep.silver_online_count,
+        smp_rep.failed_on_calls,
+        smp_rep.timed_out_cores
+    )
+    .ok();
+
+    // 6. Fail-closed CPU feature intersection across EVERY online core.
+    let mut online_features = [CpuFeatures::default(); MAX_WORKERS];
+    let feat_count = SMP_POOL.collect_online_features(&mut online_features);
+    let gate = FeatureGate::from_per_core(&online_features[..feat_count]);
+    let selected_backend = gate.select_backend();
+    writeln!(
+        &mut console,
+        "POLICY ({feat_count} cores): neon={} dotprod={} backend={}",
+        u8::from(gate.common_features().neon),
+        u8::from(gate.common_features().dotprod),
+        selected_backend.name()
+    )
+    .ok();
+    flush_fb_barrier();
 
     // 7. Zero-copy GGUF bytes from ABL `/chosen/linux,initrd` (or synthetic fallback).
     let (model_bytes, is_real_model): (&[u8], bool) = match initrd_opt {

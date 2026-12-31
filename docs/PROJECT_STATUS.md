@@ -1,8 +1,8 @@
 # Project status
 
-**Current phase:** **FIRST REAL BARE-METAL LLM INFERENCE ACHIEVED ON PHYSICAL NOKIA 7.2 (SDM660)** — `stories15M-q4_0.gguf` generated 64 tokens live on-screen at **`51.83 tok/s` decode / `152.42 tok/s` prefill** with EL1 MMU+caches ON, Bank 1 heap, 8/8 determinism, and zero-leak reclamation; scaling next to `SmolLM2-135M-Instruct-Q4_0.gguf`
+**Current phase:** **8-CORE BARE-METAL SMP LLM INFERENCE VERIFIED ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` booted directly from `boot_b` with **all 8/8 cores online (4 Gold + 4 Silver)** via PSCI 1.0 SMC, streaming 64 exact tokens of `stories15M-q4_0.gguf` (`64/64 SMP TOKEN PARITY: PASS`, `153.12 → 249.68 → 280.00 tok/s` prefill scaling **1.83×**, `51.31 tok/s` decode, zero-leak reclamation, 104 px top camera-notch clearance)
 
-**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **physical Nokia 7.2 bare-metal LLM inference (`platform/nokia-llm` + `stories15M-q4_0.gguf`) verified live on SDM660 silicon (`51.83 tok/s` decode, `152.42 tok/s` prefill)**
+**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **single-core (`51.83 tok/s`) and 8-core PSCI 1.0 SMP (`280.00 tok/s` prefill, 1.83× speedup, 8/8 online) bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) silicon**
 
 **Last updated:** 2026-12-31
 
@@ -59,10 +59,20 @@
   - Measured on physical Kryo 260 boot core (`CNTFRQ=19,200,000 Hz`, single-core `aarch64-neon`): **prefill `152.42 tok/s`** (`6.5 ms/tok`, 5 tok in `32,802 us`), **decode `51.83 tok/s`** (`19.2 ms/tok`, 63 tok in `1,215,323 us`), model load `54,111 us`.
   - Heap & determinism: `peak_live=3,592,143 B`, `peak_blk=4,539,232 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS`.
 
+- **Executed 8-core PSCI 1.0 SMP bare-metal LLM inference on physical Nokia 7.2 (`DDV_sprout`, SDM660) booted directly from `boot_b` (`tmp/nokia-llm-smp-boot.img` with Bank 1 secondary stacks at `0x1_0400_0000` and `stories15M-q4_0.gguf` zero-copy initrd at `0x8340_0000..0x8463_18e0`):**
+  - `IMG: base=0x80080000 size=0x145000 relocs=1535`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x100000000 size=64 MiB stacks=0x104000000 (Bank 1)`.
+  - **`PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`**, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `MODEL: vocab=32000 layers=6 dim=288 load=54030 us`, `CNTFRQ=19200000 Hz`.
+  - 3-way 64-token benchmark on physical silicon:
+    - `1x Silver (1c)`: prefill **`153.12 tok/s`**, decode **`51.31 tok/s`** (`1.00×`), `match=OK`.
+    - `Gold+Silver (5c)`: prefill **`249.68 tok/s`** (`1.63×`), decode **`50.98 tok/s`** (`0.99×`), `match=OK`.
+    - `ALL cores (8c)`: prefill **`280.00 tok/s`** (**`1.83×`**), decode **`50.97 tok/s`** (`0.99×`), `match=OK`.
+    - Insight: batched prefill scales cleanly up to **1.83×** across 8 cores, while batch=1 decode on tiny `dim=288` `stories15M` is barrier/synchronization-bound per matvec (parallel decode speedup requires larger layer dimensions such as `dim >= 576–2048` or reduced barrier frequency).
+  - Integrity: `HEAP: peak_live=3,591,503 B peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`, 104 px top margin cleared the teardrop camera notch cleanly.
+
 ## Active work
 
-- Confirmed ABL ramdisk-slot boundary on physical Nokia 7.2: `--base 0x80000000` (`tmp/nokia-llm-base80-boot.img`) failed fastboot boot (`Booting FAILED (Status read failed)`), and both `--base 0x00000000` (`--ramdisk_offset 0x01000000` and `0x24000000`) attempts with `SmolLM2-135M-Instruct-Q4_0.gguf` (91.89 MiB) stayed on splash. Nokia 7.2 ABL strictly requires `--base 0x00000000` (`kernel_addr=0x00008000`, `tags_addr=0x00000100`) and loads `fastboot boot` initrds into `0x8340_0000..0x8560_0000` (~34 MiB max before `wlan_msa_guard@85600000`).
-- Implemented PSCI 1.0 multi-core SMP bring-up + lock-free atomic `wfe`/`sev` `WorkerPool` in `platform/nokia-llm` (dynamic `/psci` + `/cpus` FDT discovery, per-core `FeatureGate::from_per_core`, 3-way `stories15M-q4_0.gguf` benchmark comparing `1x Silver`, `4x Gold + 1x Silver`, and `ALL online cores`); ready for RAM-only `fastboot boot tmp/nokia-llm-smp-boot.img`.
+- Explore larger model loading beyond the ~34 MiB ABL initrd slot (`0x8340_0000..0x8560_0000`) — e.g., read-only storage/partition or USB staging for `SmolLM2-135M-Instruct-Q4_0.gguf` (`91.89 MiB`) and larger models where 8-core SMP accelerates decode as well as prefill.
+- Benchmark Gold-core-only (`4G`) primary/worker execution and tune fork-join threshold/partitioning for larger hidden dimensions.
 
 ## Test and validation results
 
@@ -115,6 +125,11 @@
   - Memory & model: `HEAP base=0x1_0000_0000 size=64 MiB` (Bank 1, `bounds=PASS`), `INITRD base=0x8340_0000 size=19,077,344 B` (zero-copy GGUF), `vocab=32000 layers=6 dim=288 load=54,111 us`.
   - Performance (`CNTFRQ=19,200,000 Hz`, single-core `aarch64-neon`): **prefill `152.42 tok/s`** (`6.5 ms/tok`, 5 tok in `32,802 us`), **decode `51.83 tok/s`** (`19.2 ms/tok`, 63 tok in `1,215,323 us`, **3.46× faster** than QEMU `virt` software emulation).
   - Integrity: 64 exact tokens rendered live on screen, `peak_live=3,592,143 B`, `peak_blk=4,539,232 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS`.
+- **Physical Nokia 7.2 (`DDV_sprout`, SDM660) 8-core PSCI 1.0 SMP bare-metal LLM inference (`platform/nokia-llm` + `stories15M-q4_0.gguf`, 2026-12-31, booted directly from `boot_b`):** **PASSED**:
+  - `IMG base=0x8008_0000 size=0x145000 relocs=1535`, `MMU+CACHE sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP base=0x1_0000_0000 size=64 MiB stacks=0x1_0400_0000 (Bank 1)`.
+  - **`PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`**, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `INITRD 0x8340_0000..0x8463_18e0 (19,077,344 B)`, `MODEL load=54,030 us`, `CNTFRQ=19,200,000 Hz`.
+  - Benchmark (`64 tokens`, `match=OK` across all 3 configs): `1x Silver (1c)` prefill `153.12` / decode `51.31 tok/s`; `Gold+Silver (5c)` prefill `249.68` (`1.63×`) / decode `50.98 tok/s`; `ALL cores (8c)` prefill **`280.00 tok/s` (`1.83×`)** / decode `50.97 tok/s`.
+  - `HEAP peak_live=3,591,503 B peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
 
 ## Nokia 7.2 Hardware-Gate Checklist (ALL 5 GATES CLOSED — 2026-12-31)
 

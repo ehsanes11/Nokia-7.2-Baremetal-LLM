@@ -293,3 +293,27 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 - Added `platform/nokia-llm/src/fdt_smp.rs` (`#![forbid(unsafe_code)]`): parses `/psci` (`compatible`, `method`) and depth-2 `/cpus/cpu@*` MPIDRs (`reg`, `enable-method = "psci"`) dynamically from the live `x0` FDT with host unit tests.
 - Added `platform/nokia-llm/src/smp.rs`: verifies `/psci/method == "smc"` and `PSCI_VERSION >= 1.0` (`smc #0`, `0x8400_0000`), cleans `SecondaryBootArgs` and page tables to PoC (`dc cvac; dsb sy`), brings up secondary cores via `PSCI_CPU_ON_64` (`0xC400_0003`) with dedicated 64 KiB stacks and `CNTVCT_EL0` timeout (failing gracefully to single-core if any core fails), collects per-core `MIDR_EL1` + ID registers for `FeatureGate::from_per_core`, and implements `platform_api::WorkerPool` using atomic epoch + work-stealing `fetch_add` + `wfe`/`sev` + completion counter (with multi-threaded host stress tests).
 - Updated `platform/nokia-llm/src/main.rs` to benchmark `stories15M-q4_0.gguf` across `1x Silver`, `4x Gold + 1x Silver` (all online Gold + primary), and `ALL online cores`, verifying identical generated story tokens and zero-leak reclamation on screen.
+
+
+## 2026-12-31 — HISTORIC MILESTONE: 8-core PSCI 1.0 SMP bare-metal LLM verified on physical Nokia 7.2 (`boot_b`)
+
+### Root-Cause Fix (`Load Error` -> Bank 1 Secondary Stacks)
+
+- Diffed failing `tmp/nokia-llm-smp-boot.img` against working `tmp/nokia-llm-boot.img`: the only structural difference was `image_size` jumping from `0x142000` to `0x1c5000` due to 8 × 64 KiB `SECONDARY_STACKS` in `.bss`.
+- Moved secondary stacks out of `.bss` into a 2 MiB slice in upper Bank 1 (`0x1_0400_0000`, immediately after the 64 MiB `BoundedHeap`, mapped Normal WB-WA), shrinking `.bss` back to `164,416 B` and `image_size` back to `0x145000`.
+
+### Verified Directly on Physical Nokia 7.2 (`DDV_sprout`, SDM660) Booted from `boot_b`
+
+- `IMG: base=0x80080000 size=0x145000 relocs=1535`
+- `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`
+- `HEAP: base=0x100000000 size=64 MiB stacks=0x104000000 (Bank 1)`
+- **`PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`**
+- `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`
+- `INITRD: 0x83400000..0x846318e0 (19077344 B)` (`stories15M-q4_0.gguf`, zero-copy)
+- `MODEL: vocab=32000 layers=6 dim=288 load=54030 us`, `CNTFRQ=19200000 Hz`
+- 3-way 64-token benchmark:
+  - `1x Silver (1c)`: `pf=153.12 dec=51.31 tok/s (1.00x) match=OK`
+  - `Gold+Silver (5c)`: `pf=249.68 dec=50.98 tok/s (0.99x) match=OK` (`1.63×` prefill)
+  - `ALL cores (8c)`: **`pf=280.00`** (**`1.83×` prefill**) `dec=50.97 tok/s (0.99x) match=OK`
+- `HEAP: peak_live=3591503 B peak_blk=4538496 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, **`SMP TOKEN PARITY (64/64): PASS`**, **`NOKIA 7.2 BARE-METAL SMP LLM PASS`**, 104 px top margin cleared the teardrop camera notch cleanly.
+- Architectural insight: batched prefill scales cleanly up to `1.83×` on 8 cores, while batch=1 decode on tiny `dim=288` `stories15M` is barrier/synchronization-bound per matvec; decode SMP speedup requires larger hidden dimensions (`dim >= 576–2048`) or coarser work partitioning.

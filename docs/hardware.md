@@ -145,3 +145,18 @@ Executed `models/stories15M-q4_0.gguf` (`19,077,344` bytes, `Q4_0`, 6 layers, di
 | **Prefill throughput** | **`152.42 tok/s`** (`6.5 ms/tok`, 5 tokens in `32,802 us`) |
 | **Decode throughput (single-core NEON)** | **`51.83 tok/s`** (`19.2 ms/tok`, 63 tokens in `1,215,323 us`) |
 | Reclamation & determinism | `base=1,294,495`, `after1=1,294,495`, `after2=1,294,495`, `free_blks=1`, `ok=true`, `DETERMINISM (8/8): PASS`, `NOKIA 7.2 BARE-METAL LLM PASS` |
+
+
+## 8-core PSCI 1.0 SMP bare-metal LLM verification — 2026-12-31 (`boot_b`, `platform/nokia-llm`)
+
+Booted `tmp/nokia-llm-smp-boot.img` (with secondary core stacks placed in upper Bank 1 at `0x1_0400_0000`, `image_size=0x145000`, `stories15M-q4_0.gguf` initrd at `0x8340_0000..0x8463_18e0`) directly from `boot_b` on physical Nokia 7.2 (`DDV_sprout`, SDM660):
+
+| Configuration | Active cores | Prefill (`tok/s`) | Prefill scaling | Decode (`tok/s`) | Token parity |
+|---|---:|---:|---:|---:|---|
+| `1x Silver` (primary boot core) | 1 | `153.12` | `1.00×` | `51.31` | Baseline (64/64) |
+| `Gold+Silver` (4 Gold + primary) | 5 | `249.68` | `1.63×` | `50.98` | `64/64 OK` |
+| `ALL cores` (4 Gold + 4 Silver) | 8 | **`280.00`** | **`1.83×`** | `50.97` | `64/64 OK` |
+
+- **PSCI 1.0 bring-up:** `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon` (zero GIC/IRQ/clock/PMIC MMIO).
+- **MMU, Heap & Integrity:** `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x1_0000_0000 size=64 MiB stacks=0x1_0400_0000`, `peak_live=3,591,503 B`, `peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`, 104 px top margin cleared the teardrop camera notch.
+- **Scaling analysis:** Batched prefill scales cleanly (`1.83×` across 8 cores), while batch=1 autoregressive decode on tiny `dim=288` `stories15M` is fork-join barrier/synchronization-bound per matvec; decode SMP scaling requires larger hidden dimensions (`dim >= 576–2048`) or coarser work partitioning.
