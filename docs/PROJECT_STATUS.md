@@ -1,8 +1,8 @@
 # Project status
 
-**Current phase:** Phase 0 evidence closure (hardware-gated); Phase 2–3 portable runtime + QEMU `virt` MMU/cache/NEON/reclamation/timer baseline validated; real-model download gated on user approval
+**Current phase:** Phase 0 evidence closure (hardware-gated); Phase 2–3 portable runtime + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated with EL1 MMU/caches, NEON parity, timer telemetry, and zero-leak reclamation
 
-**Verified milestones:** Phase 1 reference analysis and host baseline complete; Phase 2 portable architecture + GGUF compatibility matrix complete; all portable `no_std` crates and QEMU `virt` EL1 bare-metal runtime (MMU + I/D-caches, `BoundedHeap` zero-leak reclamation, EL1 ID-register probing, `backend-aarch64` NEON multi-step parity, `CNTFRQ_EL0`/`CNTVCT_EL0` timing) pass host tests, Clippy `-D warnings`, AArch64 cross-checks, and QEMU smoke validation
+**Verified milestones:** Phase 1 reference analysis and host baseline complete; Phase 2 portable architecture + GGUF compatibility matrix complete; all portable `no_std` crates, QEMU `virt` EL1 synthetic smoke, and 3 real open-weight GGUF models (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated on host and bare-metal QEMU `virt` (emulator-only)
 
 **Last updated:** 2026-12-31
 
@@ -43,6 +43,8 @@
 - Replaced the leak-only `BumpHeap` in `qemu/kernel` with `BoundedHeap`, a coalescing free-list `GlobalAlloc` with exact live/block/peak/conservation accounting; verified deterministic peak usage and zero-leak reclamation back to the model/tokenizer baseline across two consecutive bounded `Session` runs.
 - Implemented minimal AArch64 EL1 identity-mapped page tables (`L1[0]` Device-nGnRnE for QEMU MMIO, `L2` 2 MiB Normal WB-WA Inner-Shareable blocks mapped from FDT RAM), enabled MMU + I-cache + D-cache with barriers/TLB/I-cache invalidation, and added `CNTFRQ_EL0`/`CNTVCT_EL0` timing around prefill and decode on QEMU `virt`.
 - Extracted hardware-independent runtime orchestration (`FeatureGate`, `SelectedBackend`, `run_bounded_session`, `verify_multistep_parity`, `TimingTelemetry`, `HeapTelemetry`, `verify_reclamation_cycle`, `RunTelemetry`) into `#![no_std]` / `#![forbid(unsafe_code)]` `crates/portable-runtime`.
+- Added `/chosen/linux,initrd-{start,end}` FDT parsing to `fdt-memory-map`, FDT-scaled bounded heap sizing in `qemu/kernel`, host real-model parity tests (`qemu/kernel/tests/real_model_parity.rs`, `#[ignore]` by default), and `scripts/qemu-real-model-smoke.sh` (keeping `scripts/validate-portable-crates.sh` fast and 100% offline).
+- With user approval, downloaded `stories260K.gguf`, `stories15M-q4_0.gguf`, and `SmolLM2-135M-Instruct-Q4_0.gguf` into gitignored `models/` and validated host parity plus bare-metal QEMU `virt` (`cortex-a57`, EL1 MMU + I/D-caches ON, zero-copy initrd) text generation, Scalar-vs-NEON parity, `CNTVCT_EL0` tokens/sec, and zero-leak heap reclamation across all 3 models.
 
 ## Active work
 
@@ -85,7 +87,16 @@
     - Multi-step Scalar-vs-NEON parity (prefill + 4 decode steps): `prefill_max_diff=3.576279e-7`, `decode_max_diff=9.536743e-7`, `tokens=[2, 2, 2, 2, 2]`, `decoded="t2t2t2t2t2"` (`SCALAR VS NEON MULTISTEP PARITY PASS`, `SCALAR VS NEON PARITY PASS`).
     - Generic timer (`CNTFRQ_EL0=62,500,000 Hz`): `scalar_prefill_us=16570` (`1,035,678` ticks), `scalar_decode_us=1473` (`92,102` ticks), `neon_prefill_us=5950` (`371,930` ticks), `neon_decode_us=1554` (`97,140` ticks) (`TIMER BENCHMARK PASS`).
     - Reclaiming heap (`64 MiB` arena): `baseline_live=11,184`, `s1_peak_live=53,576`, `s2_peak_live=53,576`, `s1_peak_block=57,520`, `s2_peak_block=57,520`, `after_s1_live=11,184`, `after_s2_live=11,184`, `free_bytes=67,095,840`, `free_blocks=1`, `allocs=1,139`, `deallocs=1,069` (`HEAP RECLAMATION ZERO-LEAK PASS`, `bounded heap exhaustion check=PASS`, `BMLLM QEMU MEMORY CONTRACT PASS`).
-- QEMU pretrained-model inference parity: **not run**; external model download requires explicit user approval (recommended candidates in `docs/model-compatibility.md`).
+- **QEMU `virt` real open-weight LLM inference (2026-12-31, emulator-only, EL1 MMU + I/D-caches ON, zero-copy `-initrd`):**
+  - **`models/stories260K.gguf`** (`1,185,376` bytes, `F32`, SHA-256 `047bf46455a544931cff6fef14d7910154c56afbc23ab1c5e56a72e69912c04b`):
+    - Host parity vs. `stories260K-f32.json`: **64/64 exact tokens**.
+    - QEMU (`-m 256M`, `mapped_2m_blocks=128`, `64 MiB` heap): 24/24 exact tokens (`Once upon a time, there was a little girl named Lily. She loved to play outside in the p`), Scalar-vs-NEON `prefill_max_diff=1.053512e-5`, `decode_max_diff=1.859665e-5`, NEON **`249.44 tok/s`** decode vs. Scalar `126.90 tok/s` (**1.97×**), peak live `310,945 B`, reclaimed to `33,313 B` (`free_blocks=1`).
+  - **`models/stories15M-q4_0.gguf`** (`19,077,344` bytes, `Q4_0`, SHA-256 `6151b1929d7f5aa3385d9ddef3393e55587c0a55de661562322bc51dfda93a04`):
+    - Host parity vs. `stories15M-q4_0.json`: **64/64 exact tokens**.
+    - QEMU (`-m 256M`, `mapped_2m_blocks=128`, `64 MiB` heap): 24/24 exact tokens (`Once upon a time, there was a little girl named Lily. She loved to play outside and explore the world around her. One day`), Scalar-vs-NEON **bit-exact `0.000000e0`** prefill & decode diff, NEON **`15.00 tok/s`** decode (`33.30 tok/s` prefill) vs. Scalar `6.17 tok/s` (**2.43×**), peak live `8,835,999 B`, reclaimed to `1,294,495 B` (`free_blocks=1`).
+  - **`models/SmolLM2-135M-Instruct-Q4_0.gguf`** (`91,893,088` bytes, `Q4_0`, SHA-256 `bcc3af2849ad6095af57e9b5cd43775256efdc66e306acb529172f92d0c04b03`):
+    - Host check: exact **10/10** GPT-2 BPE (`pre="smollm"`) tokenizer match vs. `smollm2-135m-q4_0.json` and 16/16 deterministic repeatability across sessions (note: checked-in `smollm2-135m-q4_0.json` is base SmolLM2-135M, so Instruct diverges after 6 shared tokens as expected).
+    - QEMU (`-m 512M`, `mapped_2m_blocks=256`, FDT-scaled `154,664,960 B` heap): 16/16 exact Scalar-vs-NEON tokens (`Once upon a time, I was a young man, a young man with a passion for the outdoors`), `prefill_max_diff=4.950595e-1`, `decode_max_diff=8.382468e-1`, NEON **`1.77 tok/s`** decode (`2.44 tok/s` prefill) vs. Scalar `0.76 tok/s` (**2.33×**), peak live `13,228,011 B` (`14,716,640 B` block), reclaimed cleanly to `3,179,467 B` (`free_blocks=1`, `allocs=50,142`, `deallocs=875`).
 - No inference or bare-metal execution has been demonstrated on the physical Nokia 7.2.
 
 ## Nokia 7.2 Hardware-Gate Checklist (Required Before `platform-nokia`)

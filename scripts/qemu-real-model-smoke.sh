@@ -37,19 +37,29 @@ image="target/aarch64-unknown-none/release/bmllm-qemu-memory-kernel.img"
 
 run_one() {
     local model="$1"
+    local size_bytes
+    size_bytes="$(stat -c%s "$model")"
+    local mem="${QEMU_MEM:-}"
+    if [[ -z "$mem" ]]; then
+        if (( size_bytes > 33554432 )); then
+            mem="512M"
+        else
+            mem="256M"
+        fi
+    fi
     local log
     log="$(mktemp)"
     trap 'rm -f "$log"' RETURN
 
-    echo "=== QEMU REAL MODEL SMOKE: $model ==="
+    echo "=== QEMU REAL MODEL SMOKE: $model (mem=$mem, size=$size_bytes) ==="
     qemu-system-aarch64 \
-        -M virt,gic-version=3 -cpu cortex-a57 -smp 1 -m 256M \
+        -M virt,gic-version=3 -cpu cortex-a57 -smp 1 -m "$mem" \
         -display none -monitor none -serial stdio -net none \
         -kernel "$image" -initrd "$model" \
         </dev/null >"$log" 2>&1 &
     local qpid=$!
 
-    local deadline=$((SECONDS + 180))
+    local deadline=$((SECONDS + 300))
     while kill -0 "$qpid" 2>/dev/null; do
         if grep -q 'BMLLM QEMU MEMORY CONTRACT PASS\|BMLLM QEMU MEMORY CONTRACT FAIL\|BMLLM QEMU PANIC' "$log" 2>/dev/null; then
             kill "$qpid" 2>/dev/null || true

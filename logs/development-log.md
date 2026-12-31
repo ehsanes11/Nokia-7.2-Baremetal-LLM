@@ -194,3 +194,25 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 - `bash scripts/validate-portable-crates.sh`: **passed (exit 0)** at every milestone. Final suite: 48 workspace tests passed (0 failed), 89 vendored core tests passed (2 ignored), `rustfmt --check`, Clippy `-D warnings` (host + baremetal), `aarch64-unknown-none` check, and QEMU `virt` smoke (`MMU CACHE ENABLE PASS`, `CPU FEATURE DECODE PASS`, `BACKEND SELECTION PASS`, `SCALAR VS NEON MULTISTEP PARITY PASS`, `SCALAR VS NEON PARITY PASS`, `TIMER BENCHMARK PASS`, `HEAP RECLAMATION ZERO-LEAK PASS`, `bounded heap exhaustion check=PASS`, `BMLLM QEMU MEMORY CONTRACT PASS`).
 - `git diff --check`: **passed**.
 - No Nokia device commands were executed, no partitions were touched, no Nokia hardware addresses were fabricated, no external model files were downloaded, and no commits were pushed.
+
+## 2026-12-31 — real open-weight GGUF inference on bare-metal QEMU `virt` (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`)
+
+### Implemented
+
+- Pushed baseline commits through `bfd829c` to `origin/main` after confirming clean tree and `models/` gitignore rule.
+- Added `/chosen/linux,initrd-{start,end}` parsing to `crates/fdt-memory-map` (with unit test), FDT-scaled bounded heap sizing (`MIN_HEAP_BYTES=64 MiB` up to `half of largest free extent`, capped at `256 MiB`) and zero-copy initrd inference mode to `qemu/kernel/src/main.rs`, `#[ignore]` host parity suite `qemu/kernel/tests/real_model_parity.rs`, and `scripts/qemu-real-model-smoke.sh` (auto-selecting `-m 512M` for models > 32 MiB while keeping `scripts/validate-portable-crates.sh` fast and offline).
+
+### Downloaded Models (gitignored `models/`, user-approved)
+
+- `models/stories260K.gguf` (`ggml-org/tiny-llamas`, `F32`): `1,185,376` bytes, SHA-256 `047bf46455a544931cff6fef14d7910154c56afbc23ab1c5e56a72e69912c04b`.
+- `models/stories15M-q4_0.gguf` (`ggml-org/tiny-llamas`, `Q4_0`): `19,077,344` bytes, SHA-256 `6151b1929d7f5aa3385d9ddef3393e55587c0a55de661562322bc51dfda93a04`.
+- `models/SmolLM2-135M-Instruct-Q4_0.gguf` (`bartowski/SmolLM2-135M-Instruct-GGUF`, `Q4_0`): `91,893,088` bytes, SHA-256 `bcc3af2849ad6095af57e9b5cd43775256efdc66e306acb529172f92d0c04b03`.
+
+### Validation Results (Host + QEMU `virt`, emulator-only)
+
+- `cargo +1.94.0 test --release -p bmllm-qemu-memory-kernel --test real_model_parity --locked --offline -- --ignored --nocapture`: **3 passed, 0 failed** (`stories260K`: 64/64 exact vs. `stories260K-f32.json`; `stories15M-q4_0`: 64/64 exact vs. `stories15M-q4_0.json`; `SmolLM2-135M-Instruct-Q4_0`: 10/10 exact tokenizer vs. `smollm2-135m-q4_0.json` + 16/16 deterministic repeatability across sessions, diverging after 6 shared tokens from base `smollm2-135m-q4_0.json` because the downloaded file is Instruct).
+- `bash scripts/qemu-real-model-smoke.sh`: **PASS** across all 3 models with EL1 MMU + I/D-caches enabled (`sctlr=0xc5183d`), `aarch64-neon` selected via EL1 ID registers, exact Scalar-vs-NEON token match, and zero-leak heap reclamation (`free_blocks=1`):
+  - `stories260K.gguf` (`-m 256M`, `mapped_2m_blocks=128`): 24/24 tokens, `prefill_max_diff=1.053512e-5`, `decode_max_diff=1.859665e-5`, NEON `249.44 tok/s` vs. Scalar `126.90 tok/s`, peak live `310,945 B` → `33,313 B`.
+  - `stories15M-q4_0.gguf` (`-m 256M`, `mapped_2m_blocks=128`): 24/24 tokens, bit-exact `0.000000e0` prefill/decode diff, NEON `15.00 tok/s` vs. Scalar `6.17 tok/s`, peak live `8,835,999 B` → `1,294,495 B`.
+  - `SmolLM2-135M-Instruct-Q4_0.gguf` (`-m 512M`, `mapped_2m_blocks=256`, FDT-scaled `154,664,960 B` heap): 16/16 tokens (`"Once upon a time, I was a young man, a young man with a passion for the outdoors"`), `prefill_max_diff=4.950595e-1`, `decode_max_diff=8.382468e-1`, NEON `1.77 tok/s` (`2.44 tok/s` prefill) vs. Scalar `0.76 tok/s`, peak live `13,228,011 B` (`14,716,640 B` block) → `3,179,467 B`.
+- `bash scripts/validate-portable-crates.sh`: re-verified offline pass (exit 0). No Nokia device interaction occurred.

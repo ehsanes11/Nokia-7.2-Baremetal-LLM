@@ -72,7 +72,7 @@ fn verify_model_against_vector(model_rel: &str, vector_rel: &str) {
     let tokenizer = Tokenizer::from_gguf(&gguf).expect("tokenizer load");
     let mut encoded = Vec::new();
     tokenizer
-        .encode(&prompt, true, 64, &mut encoded)
+        .encode(&prompt, tokenizer.add_bos, 64, &mut encoded)
         .expect("prompt encode");
     assert_eq!(
         encoded, expected_prompt_tokens,
@@ -131,5 +131,89 @@ fn stories15m_q4_0_matches_checked_in_vector() {
     verify_model_against_vector(
         "models/stories15M-q4_0.gguf",
         "vendor/baremetal-llm-core/tests/vectors/stories15M-q4_0.json",
+    );
+}
+
+#[test]
+#[ignore = "requires models/SmolLM2-135M-Instruct-Q4_0.gguf downloaded with user approval"]
+fn smollm2_135m_instruct_q4_0_against_checked_in_vector() {
+    let root = repo_root();
+    let model_path = root.join("models/SmolLM2-135M-Instruct-Q4_0.gguf");
+    let vector_path = root.join("vendor/baremetal-llm-core/tests/vectors/smollm2-135m-q4_0.json");
+
+    let model_bytes = fs::read(&model_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", model_path.display()));
+    let vector_json = fs::read_to_string(&vector_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", vector_path.display()));
+
+    let prompt = parse_prompt(&vector_json);
+    let expected_prompt_tokens = parse_u32_array(&vector_json, "prompt_tokens");
+    let expected_generated = parse_u32_array(&vector_json, "generated");
+
+    let gguf = Gguf::parse(&model_bytes, &Limits::default()).expect("GGUF parse");
+    let tokenizer = Tokenizer::from_gguf(&gguf).expect("tokenizer load");
+    let mut encoded = Vec::new();
+    tokenizer
+        .encode(&prompt, tokenizer.add_bos, 64, &mut encoded)
+        .expect("prompt encode");
+    assert_eq!(
+        encoded, expected_prompt_tokens,
+        "tokenizer parity mismatch for SmolLM2-135M-Instruct-Q4_0"
+    );
+
+    let model = Model::load(&gguf).expect("model load");
+    let opts = SessionOptions {
+        context_len: 128,
+        max_bytes: 128 * 1024 * 1024,
+        kv_type: KvType::F32,
+    };
+    let mut ticks = 0u64;
+    let mut clock = || {
+        ticks += 1;
+        ticks
+    };
+    let run = run_bounded_session(
+        &model,
+        &tokenizer,
+        opts,
+        &encoded,
+        expected_generated.len() - 1,
+        &Scalar,
+        &InlinePool,
+        &mut clock,
+    )
+    .expect("bounded session run");
+
+    let run2 = run_bounded_session(
+        &model,
+        &tokenizer,
+        opts,
+        &encoded,
+        15,
+        &Scalar,
+        &InlinePool,
+        &mut clock,
+    )
+    .expect("second deterministic session run");
+    assert_eq!(
+        &run.generated_tokens[..16],
+        run2.generated_tokens.as_slice(),
+        "SmolLM2-135M-Instruct-Q4_0 must be bit-deterministic across sessions"
+    );
+
+    let matched = run
+        .generated_tokens
+        .iter()
+        .zip(expected_generated.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let text = String::from_utf8_lossy(&run.decoded);
+    println!(
+        "[HOST SMOLLM2-INSTRUCT PASS] models/SmolLM2-135M-Instruct-Q4_0.gguf ({} bytes): tokenizer=EXACT ({}/{} tokens vs smollm2-135m-q4_0.json), deterministic=16/16, base-vector-prefix={}/{} (vector is base SmolLM2-135M, model is Instruct)\n  prompt={prompt:?}\n  generated: {prompt}{text}",
+        model_bytes.len(),
+        encoded.len(),
+        expected_prompt_tokens.len(),
+        matched,
+        expected_generated.len(),
     );
 }

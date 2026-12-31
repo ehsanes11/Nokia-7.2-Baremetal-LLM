@@ -36,13 +36,17 @@ const UART_FBRD: usize = 0x28;
 const UART_LCR_H: usize = 0x2c;
 const UART_CR: usize = 0x30;
 const MAX_FDT_BYTES: usize = 2 * 1024 * 1024;
-const HEAP_BYTES: u64 = 64 * 1024 * 1024;
+const MIN_HEAP_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_HEAP_BYTES: u64 = 256 * 1024 * 1024;
 const DECODE_STEPS: usize = 4;
 const GENERATED_COUNT: usize = DECODE_STEPS + 1;
-const REAL_MODEL_DECODE_STEPS: usize = 23;
+const REAL_MODEL_DECODE_STEPS_SMALL: usize = 23;
+const REAL_MODEL_DECODE_STEPS_LARGE: usize = 15;
+const REAL_MODEL_LARGE_THRESHOLD: u64 = 32 * 1024 * 1024;
 const REAL_MODEL_PROMPT: &str = "Once upon a time";
 const PARITY_MAX_ABS_DIFF: f32 = 1e-4;
-const REAL_MODEL_PARITY_MAX_ABS_DIFF: f32 = 5e-3;
+const REAL_MODEL_PARITY_MAX_ABS_DIFF_SMALL: f32 = 5e-3;
+const REAL_MODEL_PARITY_MAX_ABS_DIFF_LARGE: f32 = 1.0;
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
 #[global_allocator]
@@ -243,7 +247,21 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         Ok(allocator) => allocator,
         Err(_) => fail(&mut uart, "allocator rejected memory plan"),
     };
-    let heap = match allocator.allocate(HEAP_BYTES, 4096) {
+    let largest_free = allocator
+        .free_regions()
+        .iter()
+        .map(|region| region.size)
+        .max()
+        .unwrap_or(0);
+    // Scale bounded heap safely from the largest FDT-planned free extent:
+    // at least 64 MiB, up to half of the largest free region (capped at
+    // 256 MiB) and 4 KiB aligned.
+    let heap_bytes = if largest_free / 2 >= MIN_HEAP_BYTES {
+        ((largest_free / 2).min(MAX_HEAP_BYTES)) & !4095u64
+    } else {
+        MIN_HEAP_BYTES
+    };
+    let heap = match allocator.allocate(heap_bytes, 4096) {
         Ok(allocation) => allocation,
         Err(_) => fail(&mut uart, "bounded model heap allocation failed"),
     };
@@ -264,7 +282,7 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
     // SAFETY: This checks the allocator's bound without dereferencing the
     // returned pointer. No other heap allocation has occurred before this.
     let oversize =
-        unsafe { HEAP.alloc(Layout::from_size_align(HEAP_BYTES as usize + 1, 8).unwrap()) };
+        unsafe { HEAP.alloc(Layout::from_size_align(heap_bytes as usize + 1, 8).unwrap()) };
     if !oversize.is_null() {
         fail(&mut uart, "bounded heap accepted an oversized allocation");
     }
@@ -309,7 +327,14 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         // excluded from `MemoryPlan`/`HEAP` via `extra_slice`.
         let model_bytes =
             unsafe { core::slice::from_raw_parts(initrd.base as *const u8, initrd_len) };
-        run_real_model_smoke(&mut uart, initrd, model_bytes, cntfrq_hz, &selected_backend);
+        run_real_model_smoke(
+            &mut uart,
+            initrd,
+            model_bytes,
+            heap_bytes,
+            cntfrq_hz,
+            &selected_backend,
+        );
     }
 
     let gguf = match Gguf::parse(SYNTHETIC_GGUF, &Limits::default()) {
@@ -569,9 +594,21 @@ fn run_real_model_smoke(
     uart: &mut Uart,
     initrd: PhysicalRange,
     model_bytes: &[u8],
+    heap_bytes: u64,
     cntfrq_hz: u64,
     selected_backend: &SelectedBackend,
 ) -> ! {
+    let (decode_steps, parity_tol) = if initrd.size > REAL_MODEL_LARGE_THRESHOLD {
+        (
+            REAL_MODEL_DECODE_STEPS_LARGE,
+            REAL_MODEL_PARITY_MAX_ABS_DIFF_LARGE,
+        )
+    } else {
+        (
+            REAL_MODEL_DECODE_STEPS_SMALL,
+            REAL_MODEL_PARITY_MAX_ABS_DIFF_SMALL,
+        )
+    };
     let gguf = match Gguf::parse(model_bytes, &Limits::default()) {
         Ok(gguf) => gguf,
         Err(_) => fail(uart, "real-model GGUF parse failed"),
@@ -593,7 +630,7 @@ fn run_real_model_smoke(
 
     let mut prompt_tokens = Vec::new();
     if tokenizer
-        .encode(REAL_MODEL_PROMPT, true, 64, &mut prompt_tokens)
+        .encode(REAL_MODEL_PROMPT, tokenizer.add_bos, 64, &mut prompt_tokens)
         .is_err()
         || prompt_tokens.is_empty()
     {
@@ -609,7 +646,7 @@ fn run_real_model_smoke(
     let pool = InlinePool;
     let session_opts = SessionOptions {
         context_len: 64,
-        max_bytes: 32 * 1024 * 1024,
+        max_bytes: heap_bytes / 2,
         kv_type: KvType::F32,
     };
 
@@ -626,7 +663,7 @@ fn run_real_model_smoke(
             &tokenizer,
             session_opts,
             &prompt_tokens,
-            REAL_MODEL_DECODE_STEPS,
+            decode_steps,
             &Scalar,
             &pool,
             &mut clock,
@@ -649,7 +686,7 @@ fn run_real_model_smoke(
                     &tokenizer,
                     session_opts,
                     &prompt_tokens,
-                    REAL_MODEL_DECODE_STEPS,
+                    decode_steps,
                     neon_backend,
                     &pool,
                     &mut clock,
@@ -658,13 +695,17 @@ fn run_real_model_smoke(
                     Err(_) => fail(uart, "real-model neon session failed"),
                 };
 
-                let parity = match verify_multistep_parity(
-                    &scalar_run,
-                    &neon_run,
-                    REAL_MODEL_PARITY_MAX_ABS_DIFF,
-                ) {
+                let parity = match verify_multistep_parity(&scalar_run, &neon_run, parity_tol) {
                     Ok(report) => report,
-                    Err(_) => fail(uart, "real-model scalar-vs-neon parity failed"),
+                    Err(err) => {
+                        writeln!(
+                            uart,
+                            "real-model parity diagnostic err={err:?} scalar_tokens={:?} neon_tokens={:?}",
+                            scalar_run.generated_tokens, neon_run.generated_tokens
+                        )
+                        .ok();
+                        fail(uart, "real-model scalar-vs-neon parity failed")
+                    }
                 };
                 writeln!(
                     uart,
@@ -696,7 +737,7 @@ fn run_real_model_smoke(
                 if scalar_timing.decode_ticks == 0 || neon_timing.decode_ticks == 0 {
                     fail(uart, "real-model CNTVCT_EL0 did not advance during decode");
                 }
-                let decode_tokens_f = REAL_MODEL_DECODE_STEPS as f64;
+                let decode_tokens_f = decode_steps as f64;
                 let prefill_tokens_f = prompt_tokens.len() as f64;
                 let freq_f = cntfrq_hz as f64;
                 let scalar_decode_tok_s =

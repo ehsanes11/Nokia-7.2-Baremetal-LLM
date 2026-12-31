@@ -31,3 +31,6 @@ fastboot-all.txt
 .DS_Store
 .idea/
 .vscode/
+
+# Temporary local captures
+tmp/
