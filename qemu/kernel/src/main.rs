@@ -5,7 +5,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use arm64_boot_contract::{
-    validate_primary_entry, BootObjects, PhysicalRange, PrimaryEntryRegisters,
+    validate_primary_entry, BootObjects, PhysicalRange, PrimaryEntryRegisters, Reservation,
+    ReservationKind,
 };
 use arm64_feature_policy::decode_features;
 use backend_scalar::Scalar;
@@ -38,7 +39,10 @@ const MAX_FDT_BYTES: usize = 2 * 1024 * 1024;
 const HEAP_BYTES: u64 = 64 * 1024 * 1024;
 const DECODE_STEPS: usize = 4;
 const GENERATED_COUNT: usize = DECODE_STEPS + 1;
+const REAL_MODEL_DECODE_STEPS: usize = 23;
+const REAL_MODEL_PROMPT: &str = "Once upon a time";
 const PARITY_MAX_ABS_DIFF: f32 = 1e-4;
+const REAL_MODEL_PARITY_MAX_ABS_DIFF: f32 = 5e-3;
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
 #[global_allocator]
@@ -215,7 +219,22 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         kernel_image: PhysicalRange::new(image_start, image_end - image_start),
         fdt_blob: PhysicalRange::new(fdt_pointer as u64, fdt_size as u64),
     };
-    let plan = match MemoryPlan::<64>::from_fdt(fdt, objects, &[]) {
+    let initrd_range = description.initrd();
+    let platform_reservations =
+        [initrd_range.map(|range| Reservation::resolved(ReservationKind::Firmware, range))];
+    let extra_reservations = match platform_reservations[0] {
+        Some(_) => &platform_reservations[..1],
+        None => &[],
+    };
+    let mut resolved_reservations = [Reservation::unresolved(ReservationKind::Firmware); 1];
+    let extra_slice: &[Reservation] = if let Some(res) = extra_reservations.first().and_then(|r| *r)
+    {
+        resolved_reservations[0] = res;
+        &resolved_reservations[..1]
+    } else {
+        &[]
+    };
+    let plan = match MemoryPlan::<64>::from_fdt(fdt, objects, extra_slice) {
         Ok(plan) => plan,
         Err(_) => fail(&mut uart, "memory plan rejected QEMU FDT"),
     };
@@ -273,6 +292,25 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
     let per_core = [decoded_features];
     let gate = FeatureGate::from_per_core(&per_core);
     let selected_backend = gate.select_backend();
+
+    if let Some(initrd) = initrd_range {
+        let in_ram = description
+            .ram()
+            .iter()
+            .any(|bank| bank.contains(initrd).unwrap_or(false));
+        if !in_ram {
+            fail(&mut uart, "FDT initrd range lies outside mapped RAM");
+        }
+        let Ok(initrd_len) = usize::try_from(initrd.size) else {
+            fail(&mut uart, "FDT initrd size overflows usize");
+        };
+        // SAFETY: `initrd` was reported by QEMU's FDT `/chosen/linux,initrd-*`,
+        // verified inside FDT RAM (mapped Normal WB-WA by our EL1 MMU), and
+        // excluded from `MemoryPlan`/`HEAP` via `extra_slice`.
+        let model_bytes =
+            unsafe { core::slice::from_raw_parts(initrd.base as *const u8, initrd_len) };
+        run_real_model_smoke(&mut uart, initrd, model_bytes, cntfrq_hz, &selected_backend);
+    }
 
     let gguf = match Gguf::parse(SYNTHETIC_GGUF, &Limits::default()) {
         Ok(gguf) => gguf,
@@ -523,6 +561,220 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
     )
     .ok();
     writeln!(&mut uart, "BMLLM QEMU MEMORY CONTRACT PASS").ok();
+    park()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_real_model_smoke(
+    uart: &mut Uart,
+    initrd: PhysicalRange,
+    model_bytes: &[u8],
+    cntfrq_hz: u64,
+    selected_backend: &SelectedBackend,
+) -> ! {
+    let gguf = match Gguf::parse(model_bytes, &Limits::default()) {
+        Ok(gguf) => gguf,
+        Err(_) => fail(uart, "real-model GGUF parse failed"),
+    };
+    let tokenizer = match Tokenizer::from_gguf(&gguf) {
+        Ok(tokenizer) => tokenizer,
+        Err(_) => fail(uart, "real-model tokenizer load failed"),
+    };
+    let model = match Model::load(&gguf) {
+        Ok(model) => model,
+        Err(_) => fail(uart, "real-model load failed"),
+    };
+    writeln!(
+        uart,
+        "real-model initrd_base={:#x} bytes={} vocab={} layers={} dim={}",
+        initrd.base, initrd.size, model.config.vocab_size, model.config.n_layers, model.config.dim
+    )
+    .ok();
+
+    let mut prompt_tokens = Vec::new();
+    if tokenizer
+        .encode(REAL_MODEL_PROMPT, true, 64, &mut prompt_tokens)
+        .is_err()
+        || prompt_tokens.is_empty()
+    {
+        fail(uart, "real-model prompt tokenization failed");
+    }
+    writeln!(
+        uart,
+        "real-model prompt={:?} prompt_tokens={:?}",
+        REAL_MODEL_PROMPT, prompt_tokens
+    )
+    .ok();
+
+    let pool = InlinePool;
+    let session_opts = SessionOptions {
+        context_len: 64,
+        max_bytes: 32 * 1024 * 1024,
+        kv_type: KvType::F32,
+    };
+
+    let baseline = HEAP.telemetry();
+    if !baseline.conserved() {
+        fail(uart, "real-model baseline heap conservation violated");
+    }
+
+    HEAP.reset_peak_to_live();
+    let (peak_live, peak_block) = {
+        let mut clock = read_cntvct_el0;
+        let scalar_run = match run_bounded_session(
+            &model,
+            &tokenizer,
+            session_opts,
+            &prompt_tokens,
+            REAL_MODEL_DECODE_STEPS,
+            &Scalar,
+            &pool,
+            &mut clock,
+        ) {
+            Ok(outcome) => outcome,
+            Err(_) => fail(uart, "real-model scalar session failed"),
+        };
+
+        let active_run = match selected_backend {
+            SelectedBackend::Aarch64Neon(neon_backend) => {
+                let backend_name = selected_backend.name();
+                if !backend_name.starts_with("aarch64-neon") {
+                    fail(uart, "NEON policy selected non-NEON backend");
+                }
+                writeln!(uart, "selected-backend={backend_name}").ok();
+                writeln!(uart, "BACKEND SELECTION PASS").ok();
+
+                let neon_run = match run_bounded_session(
+                    &model,
+                    &tokenizer,
+                    session_opts,
+                    &prompt_tokens,
+                    REAL_MODEL_DECODE_STEPS,
+                    neon_backend,
+                    &pool,
+                    &mut clock,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(_) => fail(uart, "real-model neon session failed"),
+                };
+
+                let parity = match verify_multistep_parity(
+                    &scalar_run,
+                    &neon_run,
+                    REAL_MODEL_PARITY_MAX_ABS_DIFF,
+                ) {
+                    Ok(report) => report,
+                    Err(_) => fail(uart, "real-model scalar-vs-neon parity failed"),
+                };
+                writeln!(
+                    uart,
+                    "scalar-vs-neon parity steps={} prefill_max_diff={:.6e} decode_max_diff={:.6e} tokens_matched={}/{}",
+                    parity.decode_steps,
+                    parity.prefill_max_diff,
+                    parity.decode_max_diff,
+                    neon_run.generated_tokens.len(),
+                    scalar_run.generated_tokens.len()
+                )
+                .ok();
+                writeln!(uart, "SCALAR VS NEON MULTISTEP PARITY PASS").ok();
+                writeln!(uart, "SCALAR VS NEON PARITY PASS").ok();
+
+                let Some(scalar_timing) = TimingTelemetry::from_ticks(
+                    cntfrq_hz,
+                    scalar_run.prefill_ticks,
+                    scalar_run.decode_ticks,
+                ) else {
+                    fail(uart, "real-model scalar timer conversion failed");
+                };
+                let Some(neon_timing) = TimingTelemetry::from_ticks(
+                    cntfrq_hz,
+                    neon_run.prefill_ticks,
+                    neon_run.decode_ticks,
+                ) else {
+                    fail(uart, "real-model neon timer conversion failed");
+                };
+                if scalar_timing.decode_ticks == 0 || neon_timing.decode_ticks == 0 {
+                    fail(uart, "real-model CNTVCT_EL0 did not advance during decode");
+                }
+                let decode_tokens_f = REAL_MODEL_DECODE_STEPS as f64;
+                let prefill_tokens_f = prompt_tokens.len() as f64;
+                let freq_f = cntfrq_hz as f64;
+                let scalar_decode_tok_s =
+                    decode_tokens_f * freq_f / (scalar_timing.decode_ticks as f64);
+                let neon_decode_tok_s =
+                    decode_tokens_f * freq_f / (neon_timing.decode_ticks as f64);
+                let neon_prefill_tok_s = if neon_timing.prefill_ticks > 0 {
+                    prefill_tokens_f * freq_f / (neon_timing.prefill_ticks as f64)
+                } else {
+                    0.0
+                };
+                writeln!(
+                    uart,
+                    "timer cntfrq_hz={} scalar_prefill_us={} scalar_decode_us={} scalar_decode_tok_s={:.2} neon_prefill_us={} neon_decode_us={} neon_prefill_tok_s={:.2} neon_decode_tok_s={:.2}",
+                    cntfrq_hz,
+                    scalar_timing.prefill_us,
+                    scalar_timing.decode_us,
+                    scalar_decode_tok_s,
+                    neon_timing.prefill_us,
+                    neon_timing.decode_us,
+                    neon_prefill_tok_s,
+                    neon_decode_tok_s
+                )
+                .ok();
+                writeln!(uart, "TIMER BENCHMARK PASS").ok();
+                neon_run
+            }
+            SelectedBackend::Scalar(_) => {
+                writeln!(uart, "selected-backend=scalar").ok();
+                writeln!(uart, "BACKEND SELECTION PASS").ok();
+                scalar_run
+            }
+        };
+
+        writeln!(
+            uart,
+            "real-model generated_tokens={:?}",
+            active_run.generated_tokens
+        )
+        .ok();
+        writeln!(
+            uart,
+            "real-model generated_text=\"{}{}\"",
+            REAL_MODEL_PROMPT,
+            core::str::from_utf8(&active_run.decoded).unwrap_or("<invalid utf8>")
+        )
+        .ok();
+
+        let snap = HEAP.telemetry();
+        (snap.peak_live_bytes, snap.peak_block_bytes)
+    };
+
+    let after = HEAP.telemetry();
+    if !after.conserved()
+        || after.live_bytes != baseline.live_bytes
+        || after.live_block_bytes != baseline.live_block_bytes
+        || after.free_bytes != baseline.free_bytes
+        || after.live_allocs() != baseline.live_allocs()
+        || after.dealloc_count <= baseline.dealloc_count
+    {
+        fail(uart, "real-model heap failed zero-leak reclamation");
+    }
+    writeln!(
+        uart,
+        "heap-reclaim baseline_live={} peak_live={} peak_block={} after_live={} free_bytes={} free_blocks={} allocs={} deallocs={}",
+        baseline.live_bytes,
+        peak_live,
+        peak_block,
+        after.live_bytes,
+        after.free_bytes,
+        after.free_blocks,
+        after.alloc_count,
+        after.dealloc_count
+    )
+    .ok();
+    writeln!(uart, "HEAP RECLAMATION ZERO-LEAK PASS").ok();
+    writeln!(uart, "QEMU REAL MODEL INFERENCE PASS").ok();
+    writeln!(uart, "BMLLM QEMU MEMORY CONTRACT PASS").ok();
     park()
 }
 

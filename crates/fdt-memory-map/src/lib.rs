@@ -51,6 +51,7 @@ pub struct MemoryDescription {
     ram_count: usize,
     reservations: [Reservation; MAX_RESERVATIONS],
     reservation_count: usize,
+    initrd: Option<PhysicalRange>,
 }
 
 impl MemoryDescription {
@@ -61,6 +62,7 @@ impl MemoryDescription {
             reservations: [Reservation::unresolved(ReservationKind::UnidentifiedOwner);
                 MAX_RESERVATIONS],
             reservation_count: 0,
+            initrd: None,
         }
     }
 
@@ -70,6 +72,10 @@ impl MemoryDescription {
 
     pub fn reservations(&self) -> &[Reservation] {
         &self.reservations[..self.reservation_count]
+    }
+
+    pub fn initrd(&self) -> Option<PhysicalRange> {
+        self.initrd
     }
 
     fn push_ram(&mut self, range: PhysicalRange) -> Result<(), FdtMemoryError> {
@@ -124,11 +130,14 @@ struct Node<'a> {
     is_memory: bool,
     is_root_child: bool,
     is_root: bool,
+    is_chosen: bool,
     is_reserved_parent: bool,
     is_reserved_child: bool,
     device_type_memory: bool,
     reg: Option<&'a [u8]>,
     dynamic_size: Option<&'a [u8]>,
+    initrd_start: Option<&'a [u8]>,
+    initrd_end: Option<&'a [u8]>,
     has_ranges: bool,
     ranges_empty: bool,
     saw_child: bool,
@@ -144,11 +153,14 @@ impl Node<'_> {
             is_memory: false,
             is_root_child: false,
             is_root: false,
+            is_chosen: false,
             is_reserved_parent: false,
             is_reserved_child: false,
             device_type_memory: false,
             reg: None,
             dynamic_size: None,
+            initrd_start: None,
+            initrd_end: None,
             has_ranges: false,
             ranges_empty: false,
             saw_child: false,
@@ -312,6 +324,7 @@ fn parse_structure(
                     is_memory: depth == 1 && (name == b"memory" || name.starts_with(b"memory@")),
                     is_root_child: depth == 1,
                     is_root: depth == 0,
+                    is_chosen: depth == 1 && name == b"chosen",
                     is_reserved_parent: depth == 1 && name == b"reserved-memory",
                     is_reserved_child: parent.is_reserved_parent,
                     ..Node::empty()
@@ -387,6 +400,8 @@ fn apply_property<'a>(
         }
         b"reg" => node.reg = Some(data),
         b"size" => node.dynamic_size = Some(data),
+        b"linux,initrd-start" if node.is_chosen => node.initrd_start = Some(data),
+        b"linux,initrd-end" if node.is_chosen => node.initrd_end = Some(data),
         b"ranges" => {
             node.has_ranges = true;
             node.ranges_empty = data.is_empty();
@@ -405,6 +420,22 @@ fn finish_node(node: Node<'_>, output: &mut MemoryDescription) -> Result<(), Fdt
         let reg = node.reg.ok_or(FdtMemoryError::BadCellTuple)?;
         for range in decode_reg(reg, node.reg_address_cells, node.reg_size_cells)? {
             output.push_ram(range)?;
+        }
+    }
+    if node.is_chosen {
+        match (node.initrd_start, node.initrd_end) {
+            (Some(start_bytes), Some(end_bytes)) => {
+                let start = decode_cells(start_bytes)?;
+                let end = decode_cells(end_bytes)?;
+                if end <= start {
+                    return Err(FdtMemoryError::InvalidRange);
+                }
+                let range = PhysicalRange::new(start, end - start);
+                range.end().map_err(|_| FdtMemoryError::InvalidRange)?;
+                output.initrd = Some(range);
+            }
+            (None, None) => {}
+            _ => return Err(FdtMemoryError::BadCellTuple),
         }
     }
     if node.is_reserved_child {
@@ -585,7 +616,15 @@ mod tests {
 
     fn names() -> Vec<u8> {
         let mut strings = Vec::new();
-        for value in ["#address-cells", "#size-cells", "ranges", "reg", "size"] {
+        for value in [
+            "#address-cells",
+            "#size-cells",
+            "ranges",
+            "reg",
+            "size",
+            "linux,initrd-start",
+            "linux,initrd-end",
+        ] {
             strings.extend_from_slice(value.as_bytes());
             strings.push(0);
         }
@@ -599,6 +638,8 @@ mod tests {
             "ranges" => 27,
             "reg" => 34,
             "size" => 38,
+            "linux,initrd-start" => 43,
+            "linux,initrd-end" => 62,
             _ => panic!("unknown property name"),
         }
     }
@@ -916,6 +957,66 @@ mod tests {
         assert_eq!(
             parse_memory_description(&bytes).unwrap_err(),
             FdtMemoryError::RamNotSortedOrOverlapping
+        );
+    }
+
+    #[test]
+    fn parses_chosen_initrd_range_and_rejects_partial_or_inverted() {
+        let mut structure = Vec::new();
+        begin_node(&mut structure, "");
+        property(&mut structure, name_offset("#address-cells"), &u32_data(2));
+        property(&mut structure, name_offset("#size-cells"), &u32_data(2));
+
+        begin_node(&mut structure, "memory@40000000");
+        let mut reg = Vec::new();
+        for value in [0, 0x4000_0000, 0, 0x1000_0000] {
+            push_u32(&mut reg, value);
+        }
+        property(&mut structure, name_offset("reg"), &reg);
+        end_node(&mut structure);
+
+        begin_node(&mut structure, "chosen");
+        property(
+            &mut structure,
+            name_offset("linux,initrd-start"),
+            &0x4820_0000u64.to_be_bytes(),
+        );
+        property(
+            &mut structure,
+            name_offset("linux,initrd-end"),
+            &0x4832_1660u64.to_be_bytes(),
+        );
+        end_node(&mut structure);
+        end_node(&mut structure);
+        push_u32(&mut structure, FDT_END);
+
+        let bytes = build_fdt(structure, &[]);
+        let description = parse_memory_description(&bytes).unwrap();
+        assert_eq!(
+            description.initrd(),
+            Some(PhysicalRange::new(0x4820_0000, 0x0012_1660))
+        );
+
+        // Partial initrd (start without end) must fail closed.
+        let mut partial = Vec::new();
+        begin_node(&mut partial, "");
+        property(&mut partial, name_offset("#address-cells"), &u32_data(2));
+        property(&mut partial, name_offset("#size-cells"), &u32_data(2));
+        begin_node(&mut partial, "memory@40000000");
+        property(&mut partial, name_offset("reg"), &reg);
+        end_node(&mut partial);
+        begin_node(&mut partial, "chosen");
+        property(
+            &mut partial,
+            name_offset("linux,initrd-start"),
+            &0x4820_0000u64.to_be_bytes(),
+        );
+        end_node(&mut partial);
+        end_node(&mut partial);
+        push_u32(&mut partial, FDT_END);
+        assert_eq!(
+            parse_memory_description(&build_fdt(partial, &[])).unwrap_err(),
+            FdtMemoryError::BadCellTuple
         );
     }
 
