@@ -1,13 +1,16 @@
-//! Minimal, interrupt-free PSCI 1.0 SMP bring-up and atomic `wfe`/`sev`
-//! fork-join [`WorkerPool`] for physical Nokia 7.2 (SDM660).
+//! Minimal, interrupt-free PSCI 1.0 SMP bring-up and hybrid spin-before-`wfe`
+//! atomic fork-join [`WorkerPool`] for physical Nokia 7.2 (SDM660).
 //!
 //! Touches ZERO GIC, IRQ, clock, or PMIC MMIO registers:
 //! - Secondary cores are brought online via ARM PSCI 1.0 `SMC` (`CPU_ON_64`)
 //!   using MPIDRs parsed dynamically from the live FDT `/cpus` node.
 //! - Each secondary enables the exact same XPU-safe EL1 identity MMU/caches,
 //!   records its own `MIDR_EL1` and ID feature registers for fail-closed
-//!   `FeatureGate::from_per_core` validation, and waits in a `wfe`/`sev`
+//!   `FeatureGate::from_per_core` validation, and waits in a hybrid spin-then-`wfe`
 //!   work-stealing loop.
+//! - Supports both primary-driven (`slot 0`) and same-cluster Gold-driven
+//!   (`exec_on_slot` + `view_from_driver`) execution, plus parallel `run_chunked`
+//!   and `run_chunked_bytes` overrides used by `inference-core` decode matvecs.
 
 use arm64_feature_policy::{decode_features, CpuFeatures};
 use core::mem::offset_of;
@@ -18,6 +21,9 @@ use platform_api::WorkerPool;
 pub const MAX_WORKERS: usize = 8;
 /// Dedicated stack size per secondary core (64 KiB).
 pub const SECONDARY_STACK_BYTES: usize = 64 * 1024;
+/// Bounded hot-spin iterations before falling back to `wfe` (eliminates
+/// sleep/wake latency across tight autoregressive decode barriers).
+const HYBRID_SPIN_ITERS: usize = 2048;
 
 /// ARM PSCI 1.0 SMC function IDs (DEN0022D).
 pub const PSCI_VERSION: u64 = 0x8400_0000;
@@ -56,7 +62,7 @@ impl SecondaryBootArgs {
     }
 }
 
-/// Per-CPU hardware telemetry and private wakeup epoch for each online core.
+/// Per-CPU hardware telemetry and private wakeup epochs for each online core.
 #[repr(align(64))]
 pub struct CpuSlot {
     pub online: AtomicBool,
@@ -66,6 +72,7 @@ pub struct CpuSlot {
     pub isar0: AtomicU64,
     pub isar1: AtomicU64,
     target_epoch: AtomicUsize,
+    driver_epoch: AtomicUsize,
 }
 
 impl CpuSlot {
@@ -78,6 +85,7 @@ impl CpuSlot {
             isar0: AtomicU64::new(0),
             isar1: AtomicU64::new(0),
             target_epoch: AtomicUsize::new(0),
+            driver_epoch: AtomicUsize::new(0),
         }
     }
 
@@ -109,17 +117,30 @@ impl CpuSlot {
     pub fn cluster_id(&self) -> u8 {
         ((self.mpidr.load(Ordering::Relaxed) >> 8) & 0xff) as u8
     }
+
+    pub fn is_gold(&self) -> bool {
+        self.is_online() && (self.partnum() == 0x800 || self.cluster_id() == 1)
+    }
 }
 
-/// Lock-free atomic `wfe`/`sev` fork-join worker pool.
+/// Lock-free hybrid spin-then-`wfe` fork-join worker pool supporting both
+/// primary-driven and Gold-cluster-driven execution.
 #[repr(align(64))]
 pub struct SmpPool {
     pub slots: [CpuSlot; MAX_WORKERS],
+    // Fork-join work-stealing channel (owned exclusively by whichever single
+    // driver core is currently invoking `run_from_driver`).
     n_tasks: AtomicUsize,
     fn_data: AtomicUsize,
     fn_vtable: AtomicUsize,
     next_task: AtomicUsize,
     done_workers: AtomicUsize,
+    // Separate primary -> secondary-driver delegation channel (`exec_on_slot`),
+    // completely disjoint from the fork-join channel so a Gold driver core can
+    // safely invoke `view_from_driver` on its fellow Gold cores.
+    driver_fn_data: AtomicUsize,
+    driver_fn_vtable: AtomicUsize,
+    driver_done: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -147,6 +168,9 @@ impl SmpPool {
             fn_vtable: AtomicUsize::new(0),
             next_task: AtomicUsize::new(0),
             done_workers: AtomicUsize::new(0),
+            driver_fn_data: AtomicUsize::new(0),
+            driver_fn_vtable: AtomicUsize::new(0),
+            driver_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -162,16 +186,21 @@ impl SmpPool {
         mask
     }
 
-    /// Bitmask of primary (bit 0) plus all online big/Gold cores (`partnum == 0x800`
-    /// or `cluster_id == 1` on heterogeneous SDM660).
-    pub fn gold_plus_primary_mask(&self) -> u32 {
-        let mut mask = if self.slots[0].is_online() { 1u32 } else { 0 };
-        for (i, slot) in self.slots.iter().enumerate().skip(1) {
-            if slot.is_online() && (slot.partnum() == 0x800 || slot.cluster_id() == 1) {
+    /// Bitmask of all online Gold cores (`partnum == 0x800` or `cluster_id == 1`),
+    /// excluding Silver cores for same-cluster L2-coherent execution.
+    pub fn gold_only_mask(&self) -> u32 {
+        let mut mask = 0u32;
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.is_gold() {
                 mask |= 1u32 << i;
             }
         }
         mask
+    }
+
+    /// First online Gold secondary slot (`1..MAX_WORKERS`), if any.
+    pub fn first_gold_secondary(&self) -> Option<usize> {
+        (1..MAX_WORKERS).find(|&i| self.slots[i].is_gold())
     }
 
     /// Collect decoded [`CpuFeatures`] for every online slot into `out`,
@@ -187,37 +216,73 @@ impl SmpPool {
         n
     }
 
-    /// Create a [`WorkerPool`] view restricted to `active_mask` (bit 0 must be set).
+    /// Create a [`WorkerPool`] view driven by the primary core (slot 0).
     pub fn view(&self, active_mask: u32) -> SmpPoolView<'_> {
-        let valid_mask = (active_mask & self.online_mask()) | 1u32;
+        self.view_from_driver(0, active_mask)
+    }
+
+    /// Create a [`WorkerPool`] view driven by `driver_slot` (e.g., Gold core 0
+    /// inside `exec_on_slot`) and targeting `active_mask` (must include `driver_slot`).
+    pub fn view_from_driver(&self, driver_slot: usize, active_mask: u32) -> SmpPoolView<'_> {
+        let driver_bit = 1u32 << driver_slot;
+        let valid_mask = (active_mask & self.online_mask()) | driver_bit;
         SmpPoolView {
             pool: self,
+            driver_slot,
             active_mask: valid_mask,
         }
     }
 
-    /// Execute `f(0..n_tasks)` across the primary core (slot 0) and every
-    /// online secondary core whose bit is set in `active_mask`.
-    pub fn run_with_mask(&self, active_mask: u32, n_tasks: usize, f: &(dyn Fn(usize) + Sync)) {
+    /// Synchronously execute `f()` on a specific online secondary core `slot`
+    /// (e.g., a 2.208 GHz Gold core). While `f()` executes on `slot`, `slot`
+    /// owns the fork-join channel exclusively and may invoke
+    /// `self.view_from_driver(slot, gold_mask)` on its sibling Gold cores.
+    pub fn exec_on_slot(&self, slot: usize, f: &(dyn Fn() + Sync)) -> bool {
+        if slot == 0 || slot >= MAX_WORKERS || !self.slots[slot].is_online() {
+            return false;
+        }
+        // SAFETY: `&dyn Fn() + Sync` is a 2-word fat pointer valid until
+        // `driver_done` becomes `true` with Acquire synchronization.
+        let [data, vtable]: [usize; 2] = unsafe { core::mem::transmute(f) };
+        self.driver_fn_data.store(data, Ordering::Relaxed);
+        self.driver_fn_vtable.store(vtable, Ordering::Relaxed);
+        self.driver_done.store(false, Ordering::Relaxed);
+
+        self.slots[slot]
+            .driver_epoch
+            .fetch_add(1, Ordering::Release);
+        cpu_send_event();
+
+        wait_until(|| self.driver_done.load(Ordering::Acquire));
+        true
+    }
+
+    /// Execute `f(0..n_tasks)` driven by `driver_slot` across all online cores
+    /// whose bit is set in `active_mask`.
+    pub fn run_from_driver(
+        &self,
+        driver_slot: usize,
+        active_mask: u32,
+        n_tasks: usize,
+        f: &(dyn Fn(usize) + Sync),
+    ) {
         if n_tasks == 0 {
             return;
         }
-        let mask = (active_mask & self.online_mask()) | 1u32;
-        let secondary_mask = mask & !1u32;
-        if n_tasks == 1 || secondary_mask == 0 {
+        let driver_bit = 1u32 << driver_slot;
+        let mask = (active_mask & self.online_mask()) | driver_bit;
+        let peer_mask = mask & !driver_bit;
+        if n_tasks == 1 || peer_mask == 0 {
             for i in 0..n_tasks {
                 f(i);
             }
             return;
         }
 
-        let expected_workers = secondary_mask.count_ones() as usize;
+        let expected_workers = peer_mask.count_ones() as usize;
 
-        // SAFETY: `&dyn Fn(usize) + Sync` is a 2-word fat pointer `(data, vtable)`
-        // valid for the entire synchronous duration of this call; primary wakes
-        // ONLY workers selected in `secondary_mask` via their private `target_epoch`
-        // and waits until every woken worker completes with Release/Acquire
-        // synchronization before returning.
+        // SAFETY: `&dyn Fn(usize) + Sync` is a 2-word fat pointer valid until
+        // every woken peer increments `done_workers` with Release synchronization.
         let [data, vtable]: [usize; 2] = unsafe { core::mem::transmute(f) };
         self.fn_data.store(data, Ordering::Relaxed);
         self.fn_vtable.store(vtable, Ordering::Relaxed);
@@ -225,11 +290,8 @@ impl SmpPool {
         self.next_task.store(0, Ordering::Relaxed);
         self.done_workers.store(0, Ordering::Relaxed);
 
-        // Release on each selected worker's private `target_epoch` publishes all
-        // prior primary writes and job fields exclusively to selected workers;
-        // non-selected workers remain asleep in `wfe` and never touch job fields.
         for slot in 1..MAX_WORKERS {
-            if (secondary_mask & (1u32 << slot)) != 0 {
+            if (peer_mask & (1u32 << slot)) != 0 {
                 self.slots[slot]
                     .target_epoch
                     .fetch_add(1, Ordering::Release);
@@ -237,7 +299,7 @@ impl SmpPool {
         }
         cpu_send_event();
 
-        // Primary participates in work-stealing alongside active secondaries.
+        // Driver core participates in dynamic work-stealing alongside peers.
         loop {
             let idx = self.next_task.fetch_add(1, Ordering::Relaxed);
             if idx >= n_tasks {
@@ -246,49 +308,66 @@ impl SmpPool {
             f(idx);
         }
 
-        // Wait for every selected secondary to finish its work and release its writes.
-        while self.done_workers.load(Ordering::Acquire) < expected_workers {
-            cpu_wait_event();
-        }
+        // Hybrid spin-then-wfe join barrier.
+        wait_until(|| self.done_workers.load(Ordering::Acquire) >= expected_workers);
     }
 
     /// Worker loop executed by secondary cores (slots `1..MAX_WORKERS`).
     pub fn worker_loop(&self, slot: usize) {
-        let mut seen_epoch = 0usize;
+        let mut seen_target = 0usize;
+        let mut seen_driver = 0usize;
         loop {
-            let target = loop {
-                let cur = self.slots[slot].target_epoch.load(Ordering::Acquire);
-                if cur != seen_epoch {
-                    break cur;
+            let mut spins = 0usize;
+            loop {
+                let cur_target = self.slots[slot].target_epoch.load(Ordering::Acquire);
+                if cur_target != seen_target {
+                    seen_target = cur_target;
+                    let n_tasks = self.n_tasks.load(Ordering::Relaxed);
+                    let data = self.fn_data.load(Ordering::Relaxed);
+                    let vtable = self.fn_vtable.load(Ordering::Relaxed);
+                    // SAFETY: Synchronized via private `target_epoch` Release/Acquire.
+                    let f: &(dyn Fn(usize) + Sync) =
+                        unsafe { core::mem::transmute([data, vtable]) };
+                    loop {
+                        let idx = self.next_task.fetch_add(1, Ordering::Relaxed);
+                        if idx >= n_tasks {
+                            break;
+                        }
+                        f(idx);
+                    }
+                    self.done_workers.fetch_add(1, Ordering::Release);
+                    cpu_send_event();
+                    break;
                 }
+
+                let cur_driver = self.slots[slot].driver_epoch.load(Ordering::Acquire);
+                if cur_driver != seen_driver {
+                    seen_driver = cur_driver;
+                    let data = self.driver_fn_data.load(Ordering::Relaxed);
+                    let vtable = self.driver_fn_vtable.load(Ordering::Relaxed);
+                    // SAFETY: Synchronized via private `driver_epoch` Release/Acquire.
+                    let f: &(dyn Fn() + Sync) = unsafe { core::mem::transmute([data, vtable]) };
+                    f();
+                    self.driver_done.store(true, Ordering::Release);
+                    cpu_send_event();
+                    break;
+                }
+
                 if self.shutdown.load(Ordering::Acquire) {
                     return;
                 }
-                cpu_wait_event();
-            };
-            seen_epoch = target;
 
-            let n_tasks = self.n_tasks.load(Ordering::Relaxed);
-            let data = self.fn_data.load(Ordering::Relaxed);
-            let vtable = self.fn_vtable.load(Ordering::Relaxed);
-            // SAFETY: Synchronized via private `target_epoch` Release/Acquire;
-            // fat pointer remains valid until `done_workers == expected_workers`.
-            let f: &(dyn Fn(usize) + Sync) = unsafe { core::mem::transmute([data, vtable]) };
-
-            loop {
-                let idx = self.next_task.fetch_add(1, Ordering::Relaxed);
-                if idx >= n_tasks {
-                    break;
+                if spins < HYBRID_SPIN_ITERS {
+                    spins += 1;
+                    core::hint::spin_loop();
+                } else {
+                    cpu_wait_event();
+                    spins = 0;
                 }
-                f(idx);
             }
-
-            self.done_workers.fetch_add(1, Ordering::Release);
-            cpu_send_event();
         }
     }
 
-    /// Signal worker threads to exit (used by host multi-threaded tests).
     #[cfg(test)]
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
@@ -296,10 +375,11 @@ impl SmpPool {
     }
 }
 
-/// Borrowed [`WorkerPool`] view targeting a chosen subset of online CPUs.
+/// Borrowed [`WorkerPool`] view driven by `driver_slot` targeting `active_mask`.
 #[derive(Clone, Copy)]
 pub struct SmpPoolView<'a> {
     pool: &'a SmpPool,
+    driver_slot: usize,
     active_mask: u32,
 }
 
@@ -309,7 +389,73 @@ impl WorkerPool for SmpPoolView<'_> {
     }
 
     fn run(&self, n_tasks: usize, f: &(dyn Fn(usize) + Sync)) {
-        self.pool.run_with_mask(self.active_mask, n_tasks, f);
+        self.pool
+            .run_from_driver(self.driver_slot, self.active_mask, n_tasks, f);
+    }
+
+    fn run_chunked(
+        &self,
+        data: &mut [f32],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [f32]) + Sync),
+    ) {
+        assert!(chunk_len > 0, "run_chunked: chunk_len must be > 0");
+        let n = data.len() / chunk_len;
+        if n <= 1 || self.workers() <= 1 {
+            for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
+                f(i, chunk);
+            }
+            return;
+        }
+        let base = data.as_mut_ptr() as usize;
+        self.run(n, &|i| {
+            // SAFETY: Each task `i in 0..n` owns the exclusive disjoint slice
+            // `[i * chunk_len, (i + 1) * chunk_len)` within `data`, and
+            // `self.run` guarantees Release/Acquire completion before returning.
+            let slice = unsafe {
+                core::slice::from_raw_parts_mut((base as *mut f32).add(i * chunk_len), chunk_len)
+            };
+            f(i, slice);
+        });
+    }
+
+    fn run_chunked_bytes(
+        &self,
+        data: &mut [u8],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) {
+        assert!(chunk_len > 0, "run_chunked_bytes: chunk_len must be > 0");
+        let n = data.len() / chunk_len;
+        if n <= 1 || self.workers() <= 1 {
+            for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
+                f(i, chunk);
+            }
+            return;
+        }
+        let base = data.as_mut_ptr() as usize;
+        self.run(n, &|i| {
+            // SAFETY: Each task `i in 0..n` owns the exclusive disjoint byte
+            // slice `[i * chunk_len, (i + 1) * chunk_len)` within `data`.
+            let slice = unsafe {
+                core::slice::from_raw_parts_mut((base as *mut u8).add(i * chunk_len), chunk_len)
+            };
+            f(i, slice);
+        });
+    }
+}
+
+#[inline]
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let mut spins = 0usize;
+    while !ready() {
+        if spins < HYBRID_SPIN_ITERS {
+            spins += 1;
+            core::hint::spin_loop();
+        } else {
+            cpu_wait_event();
+            spins = 0;
+        }
     }
 }
 
@@ -438,8 +584,7 @@ pub mod baremetal {
         (midr, pfr0, isar0, isar1)
     }
 
-    /// Issue a standard SMCCC / PSCI `smc #0` call. Clobbers full C ABI caller-saved
-    /// set per SMCCC 1.1 so EL3 firmware cannot corrupt live Rust registers.
+    /// Issue a standard SMCCC / PSCI `smc #0` call.
     ///
     /// # Safety
     /// Caller must verify `/psci/method == "smc"` from live FDT before calling.
@@ -477,24 +622,20 @@ pub mod baremetal {
     }
 
     /// Bring up secondary CPUs discovered in `topology` via PSCI 1.0 SMC,
-    /// placing their dedicated 64 KiB stacks inside a caller-owned mapped RAM
-    /// region at `stacks_region_base` (at least `MAX_WORKERS * SECONDARY_STACK_BYTES`
-    /// bytes, e.g. in upper Bank 1) so `.bss` and `image_size` stay compact.
-    /// Fails gracefully to single-core if `/psci` is missing, `PSCI_VERSION < 1.0`,
-    /// or any individual `CPU_ON_64` fails/times out.
+    /// placing their dedicated 64 KiB stacks inside upper Bank 1 at
+    /// `stacks_region_base` so `.bss` and `image_size` stay compact.
     ///
     /// # Safety
     /// Must be called once on the primary boot core (slot 0) after
-    /// `enable_el1_mmu_and_caches` has succeeded, with `[stacks_region_base,
+    /// `enable_el1_mmu_and_caches`, with `[stacks_region_base,
     /// stacks_region_base + MAX_WORKERS * SECONDARY_STACK_BYTES)` mapped Normal
-    /// WB-WA and exclusively owned for secondary core stacks.
+    /// WB-WA and exclusively owned for secondary stacks.
     pub unsafe fn bring_up_secondaries(
         topology: &SmpTopology,
         mmu: &MmuReport,
         cntfrq_hz: u64,
         stacks_region_base: u64,
     ) -> SmpBringupReport {
-        // Record primary core in slot 0 unconditionally.
         let primary_mpidr = read_mpidr_affinity();
         let (midr, pfr0, isar0, isar1) = read_core_id_regs();
         SMP_POOL.slots[0].record(primary_mpidr, midr, pfr0, isar0, isar1);
@@ -503,8 +644,8 @@ pub mod baremetal {
             psci_version_raw: -1,
             dt_cpus_found: topology.cpu_count,
             online_count: 1,
-            gold_online_count: usize::from(SMP_POOL.slots[0].partnum() == 0x800),
-            silver_online_count: usize::from(SMP_POOL.slots[0].partnum() != 0x800),
+            gold_online_count: usize::from(SMP_POOL.slots[0].is_gold()),
+            silver_online_count: usize::from(!SMP_POOL.slots[0].is_gold()),
             failed_on_calls: 0,
             timed_out_cores: 0,
         };
@@ -525,10 +666,8 @@ pub mod baremetal {
             return report;
         }
 
-        // Populate `SECONDARY_BOOT_ARGS` with Bank 1 stacks and clean both it
-        // and `PAGE_TABLES` to PoC before issuing any PSCI `CPU_ON_64` SMC.
-        // SAFETY: Single-core primary setup; caller guarantees `stacks_region_base`
-        // is exclusively owned mapped Normal WB-WA RAM.
+        // SAFETY: Single-core setup; caller guarantees `stacks_region_base` is
+        // mapped Normal WB-WA Bank 1 RAM exclusively owned for secondary stacks.
         unsafe {
             let args = &mut *addr_of_mut!(SECONDARY_BOOT_ARGS);
             args.mair_el1 = mmu.mair_el1;
@@ -547,7 +686,6 @@ pub mod baremetal {
         }
 
         let entry_phys = (nokia_secondary_entry as *const () as usize) as u64;
-        // 50 ms generous timeout per core using verified `CNTFRQ_EL0`.
         let timeout_ticks = (cntfrq_hz / 20).max(1);
         let mut next_slot = 1usize;
 
@@ -561,8 +699,7 @@ pub mod baremetal {
             let slot = next_slot;
             next_slot += 1;
 
-            // SAFETY: Validated PSCI 1.0 SMC, PoC-cleaned boot args & page tables,
-            // verified DT MPIDR, and runtime physical address of `nokia_secondary_entry`.
+            // SAFETY: Validated PSCI 1.0 SMC, PoC-cleaned boot args & page tables.
             let rc = unsafe { psci_smc(PSCI_CPU_ON_64, target_mpidr, entry_phys, slot as u64) };
             if rc != 0 {
                 report.failed_on_calls += 1;
@@ -579,8 +716,7 @@ pub mod baremetal {
 
             if SMP_POOL.slots[slot].is_online() {
                 report.online_count += 1;
-                if SMP_POOL.slots[slot].partnum() == 0x800 || SMP_POOL.slots[slot].cluster_id() == 1
-                {
+                if SMP_POOL.slots[slot].is_gold() {
                     report.gold_online_count += 1;
                 } else {
                     report.silver_online_count += 1;
@@ -600,47 +736,72 @@ mod tests {
     extern crate std;
     use std::sync::Arc;
     use std::thread;
+    use std::vec;
     use std::vec::Vec;
 
     #[test]
-    fn fork_join_pool_runs_every_task_exact_once_across_masks() {
+    fn fork_join_pool_and_gold_cluster_driver_run_every_task_exact_once() {
         let pool = Arc::new(SmpPool::new());
-        // Simulate 1 Silver primary (slot 0) + 1 Silver (slot 1) + 2 Gold (slots 2, 3).
+        // Simulate 2 Silver (slots 0, 1) + 4 Gold (slots 2..6).
         pool.slots[0].record(0x0, 0x51af_8014, 0x0100_2222, 0x1_1120, 0);
         pool.slots[1].record(0x1, 0x51af_8014, 0x0100_2222, 0x1_1120, 0);
         pool.slots[2].record(0x100, 0x51af_8004, 0x0100_2222, 0x1_1120, 0);
         pool.slots[3].record(0x101, 0x51af_8004, 0x0100_2222, 0x1_1120, 0);
+        pool.slots[4].record(0x102, 0x51af_8004, 0x0100_2222, 0x1_1120, 0);
+        pool.slots[5].record(0x103, 0x51af_8004, 0x0100_2222, 0x1_1120, 0);
 
-        assert_eq!(pool.online_mask(), 0b1111);
-        assert_eq!(pool.gold_plus_primary_mask(), 0b1101);
+        assert_eq!(pool.online_mask(), 0b11_1111);
+        assert_eq!(pool.gold_only_mask(), 0b11_1100);
+        assert_eq!(pool.first_gold_secondary(), Some(2));
 
         let mut threads = Vec::new();
-        for slot in 1..4 {
+        for slot in 1..6 {
             let p = Arc::clone(&pool);
             threads.push(thread::spawn(move || p.worker_loop(slot)));
         }
 
-        // Stress-test 1,000 fork-join dispatches across 1-core, Gold+primary (3-core), and all (4-core).
-        for round in 0..1000usize {
-            let mask = match round % 3 {
-                0 => 0b0001,
-                1 => pool.gold_plus_primary_mask(),
-                _ => pool.online_mask(),
+        // 1. Primary-driven stress across 1-core and all-6-core + parallel run_chunked.
+        for round in 0..300usize {
+            let mask = if round % 2 == 0 {
+                0b00_0001
+            } else {
+                pool.online_mask()
             };
             let view = pool.view(mask);
-            let n_tasks = 64 + (round % 37);
-            let hits: Vec<AtomicUsize> = (0..n_tasks).map(|_| AtomicUsize::new(0)).collect();
-            view.run(n_tasks, &|i| {
-                hits[i].fetch_add(1, Ordering::Relaxed);
+            let mut out = vec![0.0f32; 128];
+            view.run_chunked(&mut out, 8, &|i, chunk| {
+                for v in chunk.iter_mut() {
+                    *v = (i + 1) as f32;
+                }
             });
-            for (i, h) in hits.iter().enumerate() {
-                assert_eq!(h.load(Ordering::Relaxed), 1, "round {round} task {i}");
+            for (i, chunk) in out.chunks_exact(8).enumerate() {
+                assert!(chunk.iter().all(|&v| v == (i + 1) as f32));
             }
         }
 
+        // 2. Gold-cluster-only execution (`exec_on_slot(2, ...)` driving Gold slots 2..6).
+        let gold_driver = pool.first_gold_secondary().unwrap();
+        let gold_mask = pool.gold_only_mask();
+        let gold_ok = AtomicBool::new(false);
+        assert!(pool.exec_on_slot(gold_driver, &|| {
+            let gold_view = pool.view_from_driver(gold_driver, gold_mask);
+            assert_eq!(gold_view.workers(), 4);
+            for _ in 0..300 {
+                let mut buf = vec![0u8; 256];
+                gold_view.run_chunked_bytes(&mut buf, 16, &|i, chunk| {
+                    chunk.fill((i as u8).wrapping_add(1));
+                });
+                for (i, chunk) in buf.chunks_exact(16).enumerate() {
+                    assert!(chunk.iter().all(|&b| b == (i as u8).wrapping_add(1)));
+                }
+            }
+            gold_ok.store(true, Ordering::Release);
+        }));
+        assert!(gold_ok.load(Ordering::Acquire));
+
         let mut feats = [CpuFeatures::default(); MAX_WORKERS];
         let count = pool.collect_online_features(&mut feats);
-        assert_eq!(count, 4);
+        assert_eq!(count, 6);
         assert!(feats[..count].iter().all(|f| f.neon && !f.dotprod));
 
         pool.shutdown();

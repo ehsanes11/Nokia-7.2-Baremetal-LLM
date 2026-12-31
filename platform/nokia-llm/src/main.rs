@@ -29,6 +29,7 @@ use arm64_boot_contract::{
 use arm64_feature_policy::CpuFeatures;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::{asm, global_asm};
+use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, read_unaligned};
@@ -181,6 +182,32 @@ struct BenchRun {
     after: HeapTelemetry,
 }
 
+/// Single-writer handoff slot used to return a `BenchRun` from a Gold core
+/// running inside `SMP_POOL.exec_on_slot` back to Primary after the Acquire join.
+struct SyncResultSlot(UnsafeCell<Option<Result<BenchRun, &'static str>>>);
+
+// SAFETY: Written exclusively by the single Gold driver core during
+// `exec_on_slot`, and read exclusively by Primary after `exec_on_slot`'s
+// Release/Acquire barrier completes.
+unsafe impl Sync for SyncResultSlot {}
+
+impl SyncResultSlot {
+    const fn empty() -> Self {
+        Self(UnsafeCell::new(None))
+    }
+
+    fn store(&self, val: Result<BenchRun, &'static str>) {
+        // SAFETY: Exclusive write from the single active Gold driver core.
+        unsafe {
+            *self.0.get() = Some(val);
+        }
+    }
+
+    fn take(self) -> Option<Result<BenchRun, &'static str>> {
+        self.0.into_inner()
+    }
+}
+
 fn read_el_and_sctlr() -> (u64, u64) {
     let el_raw: u64;
     let sctlr: u64;
@@ -258,18 +285,14 @@ fn run_timed_generation<P: WorkerPool>(
     selected_backend: &SelectedBackend,
     pool: &P,
     cntfrq_hz: u64,
-    console: &mut FbConsole<'_>,
-) -> BenchRun {
+) -> Result<BenchRun, &'static str> {
     let decode_steps = gen_count - 1;
     let mut tokens = [0u32; GENERATE_TOKENS];
     let mut token_count = 0usize;
 
     HEAP.reset_peak_to_live();
     let (prefill_ticks, decode_ticks, peak_live, peak_block) = {
-        let mut session = match Session::new(model, session_opts) {
-            Ok(s) => s,
-            Err(_) => fail(console, "Session::new failed"),
-        };
+        let mut session = Session::new(model, session_opts).map_err(|_| "Session::new failed")?;
         let mut hook = NoHook;
         let t0 = read_cntvct_el0();
         let prefill_res = match selected_backend {
@@ -278,12 +301,12 @@ fn run_timed_generation<P: WorkerPool>(
         };
         let t1 = read_cntvct_el0();
         if prefill_res.is_err() {
-            fail(console, "session.prefill failed");
+            return Err("session.prefill failed");
         }
         let prefill_ticks = t1.saturating_sub(t0);
 
         let Some(mut next_tok) = greedy_token(session.logits()) else {
-            fail(console, "non-finite prefill logits");
+            return Err("non-finite prefill logits");
         };
         tokens[token_count] = next_tok;
         token_count += 1;
@@ -295,10 +318,10 @@ fn run_timed_generation<P: WorkerPool>(
                 SelectedBackend::Scalar(b) => session.decode(next_tok, b, pool, &mut hook),
             };
             if dec_res.is_err() {
-                fail(console, "session.decode failed");
+                return Err("session.decode failed");
             }
             let Some(tok) = greedy_token(session.logits()) else {
-                fail(console, "non-finite decode logits");
+                return Err("non-finite decode logits");
             };
             next_tok = tok;
             tokens[token_count] = next_tok;
@@ -315,7 +338,7 @@ fn run_timed_generation<P: WorkerPool>(
         )
     };
     let after = HEAP.telemetry();
-    BenchRun {
+    Ok(BenchRun {
         tokens,
         token_count,
         prefill_us: ticks_to_us(prefill_ticks, cntfrq_hz).unwrap_or(0),
@@ -323,7 +346,7 @@ fn run_timed_generation<P: WorkerPool>(
         peak_live,
         peak_block,
         after,
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -610,15 +633,15 @@ pub extern "C" fn rust_main(
         fail(&mut console, "baseline heap conservation failed");
     }
 
-    // 8. 3-way SMP benchmark: 1x Silver vs. Gold+Primary vs. ALL online cores.
+    // 8. 4-way SMP benchmark: 1x Silver, 1x Gold, 4x Gold (same-cluster), ALL 8 cores.
     writeln!(
         &mut console,
-        "\n--- SMP BENCHMARK ({gen_count} TOKENS, CNTFRQ={cntfrq_hz} Hz) ---"
+        "\n--- SMP BENCH ({gen_count} TOK, HYBRID SPIN+CHUNKED) ---"
     )
     .ok();
     flush_fb_barrier();
 
-    let run_1c = run_timed_generation(
+    let run_1s = match run_timed_generation(
         &model,
         session_opts,
         &prompt_tokens,
@@ -626,42 +649,51 @@ pub extern "C" fn rust_main(
         &selected_backend,
         &InlinePool,
         cntfrq_hz,
-        &mut console,
-    );
-    let base_dec_x100 = tok_per_sec_x100(decode_steps, run_1c.decode_us);
+    ) {
+        Ok(r) => r,
+        Err(msg) => fail(&mut console, msg),
+    };
+    let base_dec_x100 = tok_per_sec_x100(decode_steps, run_1s.decode_us);
     print_bench_line(
         &mut console,
-        "1x Silver  ",
+        "1x Silver ",
         1,
         prompt_len,
         decode_steps,
-        &run_1c,
+        &run_1s,
         base_dec_x100,
         true,
     );
 
     let mut all_parity_ok = true;
-    let gold_mask = SMP_POOL.gold_plus_primary_mask();
+    let gold_driver = SMP_POOL.first_gold_secondary();
+    let gold_mask = SMP_POOL.gold_only_mask();
     let all_mask = SMP_POOL.online_mask();
 
-    let run_gold = if gold_mask.count_ones() > 1 {
-        let view = SMP_POOL.view(gold_mask);
-        let r = run_timed_generation(
-            &model,
-            session_opts,
-            &prompt_tokens,
-            gen_count,
-            &selected_backend,
-            &view,
-            cntfrq_hz,
-            &mut console,
-        );
-        let ok = r.tokens[..r.token_count] == run_1c.tokens[..run_1c.token_count];
+    let run_1g = if let Some(g0) = gold_driver {
+        let slot = SyncResultSlot::empty();
+        SMP_POOL.exec_on_slot(g0, &|| {
+            slot.store(run_timed_generation(
+                &model,
+                session_opts,
+                &prompt_tokens,
+                gen_count,
+                &selected_backend,
+                &InlinePool,
+                cntfrq_hz,
+            ));
+        });
+        let r = match slot.take() {
+            Some(Ok(r)) => r,
+            Some(Err(msg)) => fail(&mut console, msg),
+            None => fail(&mut console, "1x Gold driver returned no result"),
+        };
+        let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
         all_parity_ok &= ok;
         print_bench_line(
             &mut console,
-            "Gold+Silver",
-            view.workers(),
+            "1x Gold   ",
+            1,
             prompt_len,
             decode_steps,
             &r,
@@ -673,9 +705,50 @@ pub extern "C" fn rust_main(
         None
     };
 
-    let run_all = if all_mask.count_ones() > 1 && all_mask != gold_mask {
+    let run_4g = if let Some(g0) = gold_driver {
+        if gold_mask.count_ones() > 1 {
+            let slot = SyncResultSlot::empty();
+            let gold_workers = gold_mask.count_ones() as usize;
+            SMP_POOL.exec_on_slot(g0, &|| {
+                let gold_view = SMP_POOL.view_from_driver(g0, gold_mask);
+                slot.store(run_timed_generation(
+                    &model,
+                    session_opts,
+                    &prompt_tokens,
+                    gen_count,
+                    &selected_backend,
+                    &gold_view,
+                    cntfrq_hz,
+                ));
+            });
+            let r = match slot.take() {
+                Some(Ok(r)) => r,
+                Some(Err(msg)) => fail(&mut console, msg),
+                None => fail(&mut console, "4x Gold driver returned no result"),
+            };
+            let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
+            all_parity_ok &= ok;
+            print_bench_line(
+                &mut console,
+                "4x Gold L2",
+                gold_workers,
+                prompt_len,
+                decode_steps,
+                &r,
+                base_dec_x100,
+                ok,
+            );
+            Some(r)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let run_all = if all_mask.count_ones() > 1 {
         let view = SMP_POOL.view(all_mask);
-        let r = run_timed_generation(
+        let r = match run_timed_generation(
             &model,
             session_opts,
             &prompt_tokens,
@@ -683,13 +756,15 @@ pub extern "C" fn rust_main(
             &selected_backend,
             &view,
             cntfrq_hz,
-            &mut console,
-        );
-        let ok = r.tokens[..r.token_count] == run_1c.tokens[..run_1c.token_count];
+        ) {
+            Ok(r) => r,
+            Err(msg) => fail(&mut console, msg),
+        };
+        let ok = r.tokens[..r.token_count] == run_1s.tokens[..run_1s.token_count];
         all_parity_ok &= ok;
         print_bench_line(
             &mut console,
-            "ALL cores  ",
+            "ALL cores ",
             view.workers(),
             prompt_len,
             decode_steps,
@@ -703,12 +778,16 @@ pub extern "C" fn rust_main(
     };
 
     // Strict zero-leak reclamation verification across consecutive identical sessions.
-    let (after_prev, s1, s2) = match (&run_gold, &run_all) {
-        (Some(a), Some(b)) => (run_1c.after, a, b),
-        (Some(a), None) => (baseline, &run_1c, a),
-        (None, Some(b)) => (baseline, &run_1c, b),
-        (None, None) => {
-            let r2 = run_timed_generation(
+    let (after_prev, s1, s2) = match (&run_1g, &run_4g, &run_all) {
+        (Some(a), Some(b), Some(c)) => (a.after, b, c),
+        (Some(a), None, Some(c)) => (run_1s.after, a, c),
+        (Some(a), Some(b), None) => (run_1s.after, a, b),
+        (None, Some(b), Some(c)) => (run_1s.after, b, c),
+        (None, None, Some(c)) => (baseline, &run_1s, c),
+        (None, Some(b), None) => (baseline, &run_1s, b),
+        (Some(a), None, None) => (baseline, &run_1s, a),
+        (None, None, None) => {
+            let r2 = match run_timed_generation(
                 &model,
                 session_opts,
                 &prompt_tokens,
@@ -716,15 +795,17 @@ pub extern "C" fn rust_main(
                 &selected_backend,
                 &InlinePool,
                 cntfrq_hz,
-                &mut console,
-            );
-            all_parity_ok &= r2.tokens[..r2.token_count] == run_1c.tokens[..run_1c.token_count];
+            ) {
+                Ok(r) => r,
+                Err(msg) => fail(&mut console, msg),
+            };
+            all_parity_ok &= r2.tokens[..r2.token_count] == run_1s.tokens[..run_1s.token_count];
             let reclaim_res = verify_reclamation_cycle(
                 baseline,
                 baseline,
-                run_1c.after,
-                run_1c.peak_live,
-                run_1c.peak_block,
+                run_1s.after,
+                run_1s.peak_live,
+                run_1s.peak_block,
                 r2.after,
                 r2.peak_live,
                 r2.peak_block,
@@ -733,12 +814,12 @@ pub extern "C" fn rust_main(
                 &mut console,
                 &tokenizer,
                 is_real_model,
-                &run_1c.tokens[..run_1c.token_count],
+                &run_1s.tokens[..run_1s.token_count],
                 baseline,
-                run_1c.after,
+                run_1s.after,
                 r2.after,
-                run_1c.peak_live,
-                run_1c.peak_block,
+                run_1s.peak_live,
+                run_1s.peak_block,
                 all_parity_ok,
                 reclaim_res.is_ok(),
             );
@@ -760,7 +841,7 @@ pub extern "C" fn rust_main(
         &mut console,
         &tokenizer,
         is_real_model,
-        &run_1c.tokens[..run_1c.token_count],
+        &run_1s.tokens[..run_1s.token_count],
         baseline,
         s1.after,
         s2.after,
