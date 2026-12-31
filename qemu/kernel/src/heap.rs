@@ -394,6 +394,21 @@ impl BoundedHeap {
         self.with_lock(|inner| inner.stats())
     }
 
+    pub fn telemetry(&self) -> portable_runtime::HeapTelemetry {
+        let s = self.stats();
+        portable_runtime::HeapTelemetry {
+            capacity_bytes: s.capacity_bytes,
+            live_bytes: s.live_bytes,
+            live_block_bytes: s.live_block_bytes,
+            peak_live_bytes: s.peak_live_bytes,
+            peak_block_bytes: s.peak_block_bytes,
+            free_bytes: s.free_bytes,
+            free_blocks: s.free_blocks,
+            alloc_count: s.alloc_count,
+            dealloc_count: s.dealloc_count,
+        }
+    }
+
     pub fn reset_peak_to_live(&self) {
         self.with_lock(|inner| inner.reset_peak_to_live());
     }

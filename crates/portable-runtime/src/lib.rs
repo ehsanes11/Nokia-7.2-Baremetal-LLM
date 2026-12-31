@@ -1,14 +1,27 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Portable memory planning and bounded physical-region allocation.
+//! Portable memory planning, bounded physical-region allocation, and
+//! hardware-independent inference orchestration.
 //!
-//! This crate tracks physical address intervals only. It does not map or
-//! dereference them. A platform may expose returned extents as allocatable
-//! memory only after proving the corresponding virtual mapping and ownership.
+//! `MemoryPlan` and `PhysicalRegionAllocator` track physical address intervals
+//! only and do not map or dereference them. A platform may expose returned
+//! extents as allocatable memory only after proving the corresponding virtual
+//! mapping and ownership.
+
+extern crate alloc;
 
 #[cfg(test)]
 extern crate std;
+
+pub mod orchestration;
+
+pub use orchestration::{
+    greedy_token, max_abs_diff, run_bounded_session, run_bounded_session_selected, ticks_to_ns,
+    ticks_to_us, verify_multistep_parity, verify_reclamation_cycle, FeatureGate, HeapTelemetry,
+    MultiStepRun, ParityError, ParityReport, ReclamationError, ReclamationReport, RunError,
+    RunTelemetry, SelectedBackend, TimingTelemetry,
+};
 
 use arm64_boot_contract::{
     derive_free_regions, BootObjects, PhysicalRange, Reservation, ValidationError,

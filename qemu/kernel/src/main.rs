@@ -7,25 +7,25 @@ use alloc::vec::Vec;
 use arm64_boot_contract::{
     validate_primary_entry, BootObjects, PhysicalRange, PrimaryEntryRegisters,
 };
-use arm64_feature_policy::{
-    common_features, decode_features, select_backend_for_pool, Backend as PolicyBackend,
-};
-use backend_aarch64::Aarch64;
+use arm64_feature_policy::decode_features;
 use backend_scalar::Scalar;
 use bmllm_qemu_memory_kernel::heap::BoundedHeap;
 use bmllm_qemu_memory_kernel::mmu::enable_el1_mmu_and_caches;
-use bmllm_qemu_memory_kernel::timer::{read_cntfrq_el0, read_cntvct_el0, ticks_to_us};
-use compute::Backend as ComputeBackend;
+use bmllm_qemu_memory_kernel::timer::{read_cntfrq_el0, read_cntvct_el0};
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::global_asm;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, read_unaligned, write_volatile};
 use fdt_memory_map::parse_memory_description;
-use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
+use inference_core::{KvType, Model, SessionOptions};
 use model_format::{Gguf, Limits};
-use platform_api::{CpuFeatures as PlatformCpuFeatures, InlinePool};
-use portable_runtime::MemoryPlan;
+use platform_api::InlinePool;
+use portable_runtime::{
+    run_bounded_session, run_bounded_session_selected, verify_multistep_parity,
+    verify_reclamation_cycle, FeatureGate, MemoryPlan, RunTelemetry, SelectedBackend,
+    TimingTelemetry,
+};
 use tokenizer::Tokenizer;
 
 const UART_BASE: usize = 0x0900_0000;
@@ -271,8 +271,8 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
     writeln!(&mut uart, "CPU FEATURE DECODE PASS").ok();
 
     let per_core = [decoded_features];
-    let pool_features = common_features(&per_core);
-    let selected_policy = select_backend_for_pool(&per_core);
+    let gate = FeatureGate::from_per_core(&per_core);
+    let selected_backend = gate.select_backend();
 
     let gguf = match Gguf::parse(SYNTHETIC_GGUF, &Limits::default()) {
         Ok(gguf) => gguf,
@@ -293,140 +293,119 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         Err(_) => fail(&mut uart, "synthetic model load failed"),
     };
     let pool = InlinePool;
-    let baseline = HEAP.stats();
+    let session_opts = SessionOptions {
+        context_len: 8,
+        max_bytes: 16 * 1024 * 1024,
+        kv_type: KvType::F32,
+    };
+    let baseline = HEAP.telemetry();
     if !baseline.conserved() {
         fail(&mut uart, "baseline heap conservation violated");
     }
 
-    let (expected_tokens, first_generated, first_decoded_buf, first_decoded_len) = {
-        let scalar_outcome = match run_multistep_inference(
+    let (
+        expected_tokens,
+        first_generated,
+        first_decoded_buf,
+        first_decoded_len,
+        parity_report,
+        active_timing,
+    ) = {
+        let mut clock = read_cntvct_el0;
+        let scalar_run = match run_bounded_session(
             &model,
             &tokenizer,
+            session_opts,
             &[first, second],
             DECODE_STEPS,
             &Scalar,
             &pool,
+            &mut clock,
         ) {
             Ok(outcome) => outcome,
-            Err(message) => fail(&mut uart, message),
+            Err(_) => fail(&mut uart, "scalar bounded session failed"),
         };
 
-        let active_outcome = match selected_policy {
-            PolicyBackend::Aarch64Neon => {
-                let platform_features = PlatformCpuFeatures {
-                    neon: pool_features.neon,
-                    fp16: pool_features.fp16,
-                    dotprod: pool_features.dotprod,
-                    i8mm: pool_features.i8mm,
-                    sve: pool_features.sve,
-                };
-                let neon_backend = Aarch64::new(platform_features);
-                let backend_name = neon_backend.name();
+        let (active_run, parity_report) = match &selected_backend {
+            SelectedBackend::Aarch64Neon(neon_backend) => {
+                let backend_name = selected_backend.name();
                 if !backend_name.starts_with("aarch64-neon") {
                     fail(&mut uart, "NEON policy selected non-NEON backend");
                 }
                 writeln!(&mut uart, "selected-backend={backend_name}").ok();
                 writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
 
-                let neon_outcome = match run_multistep_inference(
+                let neon_run = match run_bounded_session(
                     &model,
                     &tokenizer,
+                    session_opts,
                     &[first, second],
                     DECODE_STEPS,
-                    &neon_backend,
+                    neon_backend,
                     &pool,
+                    &mut clock,
                 ) {
                     Ok(outcome) => outcome,
-                    Err(message) => fail(&mut uart, message),
+                    Err(_) => fail(&mut uart, "neon bounded session failed"),
                 };
 
-                let Some(prefill_max_diff) =
-                    max_abs_diff(&scalar_outcome.prefill_logits, &neon_outcome.prefill_logits)
-                else {
-                    fail(
-                        &mut uart,
-                        "scalar-vs-neon prefill logits shape/finite mismatch",
-                    );
-                };
-                if prefill_max_diff > PARITY_MAX_ABS_DIFF {
-                    fail(
-                        &mut uart,
-                        "scalar-vs-neon prefill logits exceeded tolerance",
-                    );
-                }
-                if scalar_outcome.decode_step_logits.len() != DECODE_STEPS
-                    || neon_outcome.decode_step_logits.len() != DECODE_STEPS
-                {
-                    fail(&mut uart, "scalar-vs-neon decode step count mismatch");
-                }
-
-                let mut decode_max_diff = 0.0f32;
-                for step in 0..DECODE_STEPS {
-                    let Some(step_diff) = max_abs_diff(
-                        &scalar_outcome.decode_step_logits[step],
-                        &neon_outcome.decode_step_logits[step],
-                    ) else {
-                        fail(&mut uart, "scalar-vs-neon decode step logits mismatch");
+                let parity =
+                    match verify_multistep_parity(&scalar_run, &neon_run, PARITY_MAX_ABS_DIFF) {
+                        Ok(report) => report,
+                        Err(_) => fail(&mut uart, "scalar-vs-neon multi-step parity failed"),
                     };
-                    if step_diff > PARITY_MAX_ABS_DIFF {
-                        fail(&mut uart, "scalar-vs-neon decode step exceeded tolerance");
-                    }
-                    if step_diff > decode_max_diff {
-                        decode_max_diff = step_diff;
-                    }
-                }
-
-                if neon_outcome.generated_tokens != scalar_outcome.generated_tokens
-                    || neon_outcome.decoded != scalar_outcome.decoded
-                {
-                    fail(&mut uart, "scalar-vs-neon multi-step token mismatch");
-                }
-
                 writeln!(
                     &mut uart,
-                    "scalar-vs-neon parity steps={} prefill_max_diff={prefill_max_diff:.6e} decode_max_diff={decode_max_diff:.6e} tokens={:?} decoded={:?}",
-                    DECODE_STEPS,
-                    neon_outcome.generated_tokens,
-                    core::str::from_utf8(&neon_outcome.decoded).unwrap_or("<invalid utf8>")
+                    "scalar-vs-neon parity steps={} prefill_max_diff={:.6e} decode_max_diff={:.6e} tokens={:?} decoded={:?}",
+                    parity.decode_steps,
+                    parity.prefill_max_diff,
+                    parity.decode_max_diff,
+                    neon_run.generated_tokens,
+                    core::str::from_utf8(&neon_run.decoded).unwrap_or("<invalid utf8>")
                 )
                 .ok();
                 writeln!(&mut uart, "SCALAR VS NEON MULTISTEP PARITY PASS").ok();
                 writeln!(&mut uart, "SCALAR VS NEON PARITY PASS").ok();
 
-                let (
-                    Some(scalar_prefill_us),
-                    Some(scalar_decode_us),
-                    Some(neon_prefill_us),
-                    Some(neon_decode_us),
-                ) = (
-                    ticks_to_us(scalar_outcome.prefill_ticks, cntfrq_hz),
-                    ticks_to_us(scalar_outcome.decode_ticks, cntfrq_hz),
-                    ticks_to_us(neon_outcome.prefill_ticks, cntfrq_hz),
-                    ticks_to_us(neon_outcome.decode_ticks, cntfrq_hz),
-                )
-                else {
-                    fail(&mut uart, "timer tick conversion overflowed");
+                let Some(scalar_timing) = TimingTelemetry::from_ticks(
+                    cntfrq_hz,
+                    scalar_run.prefill_ticks,
+                    scalar_run.decode_ticks,
+                ) else {
+                    fail(&mut uart, "scalar timer telemetry conversion failed");
                 };
-                if scalar_outcome.prefill_ticks == 0
-                    && scalar_outcome.decode_ticks == 0
-                    && neon_outcome.prefill_ticks == 0
-                    && neon_outcome.decode_ticks == 0
+                let Some(neon_timing) = TimingTelemetry::from_ticks(
+                    cntfrq_hz,
+                    neon_run.prefill_ticks,
+                    neon_run.decode_ticks,
+                ) else {
+                    fail(&mut uart, "neon timer telemetry conversion failed");
+                };
+                if scalar_timing.prefill_ticks == 0
+                    && scalar_timing.decode_ticks == 0
+                    && neon_timing.prefill_ticks == 0
+                    && neon_timing.decode_ticks == 0
                 {
                     fail(&mut uart, "CNTVCT_EL0 did not advance during inference");
                 }
                 writeln!(
                     &mut uart,
-                    "timer cntfrq_hz={cntfrq_hz} scalar_prefill_us={scalar_prefill_us} scalar_decode_us={scalar_decode_us} neon_prefill_us={neon_prefill_us} neon_decode_us={neon_decode_us} scalar_prefill_ticks={} scalar_decode_ticks={} neon_prefill_ticks={} neon_decode_ticks={}",
-                    scalar_outcome.prefill_ticks,
-                    scalar_outcome.decode_ticks,
-                    neon_outcome.prefill_ticks,
-                    neon_outcome.decode_ticks
+                    "timer cntfrq_hz={} scalar_prefill_us={} scalar_decode_us={} neon_prefill_us={} neon_decode_us={} scalar_prefill_ticks={} scalar_decode_ticks={} neon_prefill_ticks={} neon_decode_ticks={}",
+                    neon_timing.cntfrq_hz,
+                    scalar_timing.prefill_us,
+                    scalar_timing.decode_us,
+                    neon_timing.prefill_us,
+                    neon_timing.decode_us,
+                    scalar_timing.prefill_ticks,
+                    scalar_timing.decode_ticks,
+                    neon_timing.prefill_ticks,
+                    neon_timing.decode_ticks
                 )
                 .ok();
                 writeln!(&mut uart, "TIMER BENCHMARK PASS").ok();
-                neon_outcome
+                (neon_run, Some(parity))
             }
-            PolicyBackend::Scalar => {
+            SelectedBackend::Scalar(_) => {
                 writeln!(&mut uart, "selected-backend=scalar").ok();
                 writeln!(&mut uart, "BACKEND SELECTION PASS").ok();
                 writeln!(
@@ -434,40 +413,42 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
                     "scalar-vs-neon parity skipped (NEON not advertised on all workers)"
                 )
                 .ok();
-                scalar_outcome
+                (scalar_run, None)
             }
         };
 
+        let Some(active_timing) = TimingTelemetry::from_ticks(
+            cntfrq_hz,
+            active_run.prefill_ticks,
+            active_run.decode_ticks,
+        ) else {
+            fail(&mut uart, "active timer telemetry conversion failed");
+        };
+
+        if active_run.generated_tokens.len() != GENERATED_COUNT {
+            fail(&mut uart, "unexpected generated token count");
+        }
+        let mut expected_tokens = [0u32; GENERATED_COUNT];
+        expected_tokens.copy_from_slice(&active_run.generated_tokens);
+
         let mut first_decoded_vec = Vec::new();
-        tokenizer.decode(
-            &[active_outcome.generated_tokens[0]],
-            &mut first_decoded_vec,
-        );
+        tokenizer.decode(&[expected_tokens[0]], &mut first_decoded_vec);
         let mut first_decoded_buf = [0u8; 32];
         let first_decoded_len = first_decoded_vec.len().min(first_decoded_buf.len());
         first_decoded_buf[..first_decoded_len]
             .copy_from_slice(&first_decoded_vec[..first_decoded_len]);
 
         (
-            active_outcome.generated_tokens,
-            active_outcome.generated_tokens[0],
+            expected_tokens,
+            expected_tokens[0],
             first_decoded_buf,
             first_decoded_len,
+            parity_report,
+            active_timing,
         )
     };
 
-    let after_parity = HEAP.stats();
-    if !after_parity.conserved()
-        || after_parity.live_bytes != baseline.live_bytes
-        || after_parity.live_block_bytes != baseline.live_block_bytes
-        || after_parity.free_bytes != baseline.free_bytes
-        || after_parity.live_allocs() != baseline.live_allocs()
-    {
-        fail(
-            &mut uart,
-            "heap failed to reclaim parity session allocations",
-        );
-    }
+    let after_parity = HEAP.telemetry();
 
     // Two consecutive bounded sessions to verify deterministic reclamation
     // and bounded peak usage across repeated runs.
@@ -475,84 +456,74 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         &mut uart,
         &model,
         &tokenizer,
+        session_opts,
         &[first, second],
         &expected_tokens,
-        selected_policy,
-        pool_features,
+        &selected_backend,
         &pool,
     );
-    let after_s1 = HEAP.stats();
-    if !after_s1.conserved()
-        || after_s1.live_bytes != baseline.live_bytes
-        || after_s1.live_block_bytes != baseline.live_block_bytes
-        || after_s1.free_bytes != baseline.free_bytes
-        || after_s1.live_allocs() != baseline.live_allocs()
-        || after_s1.dealloc_count <= after_parity.dealloc_count
-    {
-        fail(&mut uart, "heap leak detected after session 1");
-    }
+    let after_s1 = HEAP.telemetry();
 
     let (s2_peak_live, s2_peak_block) = run_reclaim_session(
         &mut uart,
         &model,
         &tokenizer,
+        session_opts,
         &[first, second],
         &expected_tokens,
-        selected_policy,
-        pool_features,
+        &selected_backend,
         &pool,
     );
-    let after_s2 = HEAP.stats();
-    if !after_s2.conserved()
-        || after_s2.live_bytes != baseline.live_bytes
-        || after_s2.live_block_bytes != baseline.live_block_bytes
-        || after_s2.free_bytes != baseline.free_bytes
-        || after_s2.live_allocs() != baseline.live_allocs()
-        || after_s2.dealloc_count <= after_s1.dealloc_count
-        || s1_peak_live != s2_peak_live
-        || s1_peak_block != s2_peak_block
-    {
-        fail(
-            &mut uart,
-            "heap leak or non-deterministic peak after session 2",
-        );
-    }
+    let after_s2 = HEAP.telemetry();
+
+    let reclamation = match verify_reclamation_cycle(
+        baseline,
+        after_parity,
+        after_s1,
+        s1_peak_live,
+        s1_peak_block,
+        after_s2,
+        s2_peak_live,
+        s2_peak_block,
+    ) {
+        Ok(report) => report,
+        Err(_) => fail(&mut uart, "heap reclamation zero-leak verification failed"),
+    };
+
+    let telemetry = RunTelemetry {
+        backend_name: selected_backend.name(),
+        timing: active_timing,
+        parity: parity_report,
+        reclamation,
+    };
 
     writeln!(
         &mut uart,
         "heap-reclaim baseline_live={} s1_peak_live={} s2_peak_live={} s1_peak_block={} s2_peak_block={} after_s1_live={} after_s2_live={} free_bytes={} free_blocks={} allocs={} deallocs={}",
-        baseline.live_bytes,
-        s1_peak_live,
-        s2_peak_live,
-        s1_peak_block,
-        s2_peak_block,
-        after_s1.live_bytes,
-        after_s2.live_bytes,
-        after_s2.free_bytes,
-        after_s2.free_blocks,
-        after_s2.alloc_count,
-        after_s2.dealloc_count
+        telemetry.reclamation.baseline_live_bytes,
+        telemetry.reclamation.session1_peak_live,
+        telemetry.reclamation.session2_peak_live,
+        telemetry.reclamation.session1_peak_block,
+        telemetry.reclamation.session2_peak_block,
+        telemetry.reclamation.after_session1_live,
+        telemetry.reclamation.after_session2_live,
+        telemetry.reclamation.free_bytes,
+        telemetry.reclamation.free_blocks,
+        telemetry.reclamation.alloc_count,
+        telemetry.reclamation.dealloc_count
     )
     .ok();
     writeln!(&mut uart, "HEAP RECLAMATION ZERO-LEAK PASS").ok();
 
     writeln!(
         &mut uart,
-        "synthetic inference prompt=[{first},{second}] generated={first_generated} decoded={:?}",
-        core::str::from_utf8(&first_decoded_buf[..first_decoded_len]).unwrap_or("<invalid utf8>")
+        "synthetic inference prompt=[{first},{second}] generated={first_generated} decoded={:?} backend={}",
+        core::str::from_utf8(&first_decoded_buf[..first_decoded_len]).unwrap_or("<invalid utf8>"),
+        telemetry.backend_name
     )
     .ok();
     writeln!(&mut uart, "BMLLM QEMU MEMORY CONTRACT PASS").ok();
     park()
-}
-
-struct MultiStepOutcome {
-    prefill_logits: Vec<f32>,
-    decode_step_logits: Vec<Vec<f32>>,
-    generated_tokens: [u32; GENERATED_COUNT],
-    decoded: Vec<u8>,
-    prefill_ticks: u64,
-    decode_ticks: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -560,36 +531,31 @@ fn run_reclaim_session(
     uart: &mut Uart,
     model: &Model<'_>,
     tokenizer: &Tokenizer,
+    opts: SessionOptions,
     prompt: &[u32],
     expected_tokens: &[u32; GENERATED_COUNT],
-    policy: PolicyBackend,
-    pool_features: arm64_feature_policy::CpuFeatures,
+    selected: &SelectedBackend,
     pool: &InlinePool,
 ) -> (usize, usize) {
     HEAP.reset_peak_to_live();
-    let outcome = match policy {
-        PolicyBackend::Aarch64Neon => {
-            let backend = Aarch64::new(PlatformCpuFeatures {
-                neon: pool_features.neon,
-                fp16: pool_features.fp16,
-                dotprod: pool_features.dotprod,
-                i8mm: pool_features.i8mm,
-                sve: pool_features.sve,
-            });
-            run_multistep_inference(model, tokenizer, prompt, DECODE_STEPS, &backend, pool)
-        }
-        PolicyBackend::Scalar => {
-            run_multistep_inference(model, tokenizer, prompt, DECODE_STEPS, &Scalar, pool)
-        }
-    };
-    let outcome = match outcome {
+    let mut clock = read_cntvct_el0;
+    let outcome = match run_bounded_session_selected(
+        model,
+        tokenizer,
+        opts,
+        prompt,
+        DECODE_STEPS,
+        selected,
+        pool,
+        &mut clock,
+    ) {
         Ok(outcome) => outcome,
-        Err(message) => fail(uart, message),
+        Err(_) => fail(uart, "repeated session execution failed"),
     };
-    if &outcome.generated_tokens != expected_tokens {
+    if outcome.generated_tokens.as_slice() != expected_tokens {
         fail(uart, "repeated session produced non-deterministic tokens");
     }
-    let stats = HEAP.stats();
+    let stats = HEAP.telemetry();
     (stats.peak_live_bytes, stats.peak_block_bytes)
 }
 
@@ -617,102 +583,6 @@ fn probe_cpu_id_registers() -> (u64, u64, u64) {
         );
     }
     (pfr0, isar0, isar1)
-}
-
-fn run_multistep_inference<B: ComputeBackend>(
-    model: &Model<'_>,
-    tokenizer: &Tokenizer,
-    prompt: &[u32],
-    decode_steps: usize,
-    backend: &B,
-    pool: &InlinePool,
-) -> Result<MultiStepOutcome, &'static str> {
-    if decode_steps != DECODE_STEPS {
-        return Err("unexpected decode step count");
-    }
-    let mut session = Session::new(
-        model,
-        SessionOptions {
-            context_len: 8,
-            max_bytes: 16 * 1024 * 1024,
-            kv_type: KvType::F32,
-        },
-    )
-    .map_err(|_| "synthetic inference session failed")?;
-    let mut hook = NoHook;
-    let prefill_start = read_cntvct_el0();
-    session
-        .prefill(prompt, backend, pool, &mut hook)
-        .map_err(|_| "synthetic prefill failed")?;
-    let prefill_end = read_cntvct_el0();
-    let prefill_ticks = prefill_end
-        .checked_sub(prefill_start)
-        .ok_or("CNTVCT_EL0 went backwards during prefill")?;
-    let prefill_logits = session.logits().to_vec();
-    if prefill_logits.is_empty() || !prefill_logits.iter().all(|v| v.is_finite()) {
-        return Err("synthetic prefill produced non-finite logits");
-    }
-
-    let mut generated_tokens = [0u32; GENERATED_COUNT];
-    let mut next_token = greedy_token(&prefill_logits);
-    generated_tokens[0] = next_token;
-
-    let mut decode_step_logits = Vec::with_capacity(decode_steps);
-    let decode_start = read_cntvct_el0();
-    for step in 0..decode_steps {
-        session
-            .decode(next_token, backend, pool, &mut hook)
-            .map_err(|_| "synthetic decode failed")?;
-        let step_logits = session.logits().to_vec();
-        if step_logits.is_empty() || !step_logits.iter().all(|v| v.is_finite()) {
-            return Err("synthetic decode produced non-finite logits");
-        }
-        next_token = greedy_token(&step_logits);
-        generated_tokens[step + 1] = next_token;
-        decode_step_logits.push(step_logits);
-    }
-    let decode_end = read_cntvct_el0();
-    let decode_ticks = decode_end
-        .checked_sub(decode_start)
-        .ok_or("CNTVCT_EL0 went backwards during decode")?;
-
-    let mut decoded = Vec::new();
-    tokenizer.decode(&generated_tokens, &mut decoded);
-    Ok(MultiStepOutcome {
-        prefill_logits,
-        decode_step_logits,
-        generated_tokens,
-        decoded,
-        prefill_ticks,
-        decode_ticks,
-    })
-}
-
-fn max_abs_diff(lhs: &[f32], rhs: &[f32]) -> Option<f32> {
-    if lhs.is_empty() || lhs.len() != rhs.len() {
-        return None;
-    }
-    let mut max_diff = 0.0f32;
-    for (&a, &b) in lhs.iter().zip(rhs.iter()) {
-        if !a.is_finite() || !b.is_finite() {
-            return None;
-        }
-        let diff = (a - b).abs();
-        if diff > max_diff {
-            max_diff = diff;
-        }
-    }
-    Some(max_diff)
-}
-
-fn greedy_token(logits: &[f32]) -> u32 {
-    let mut best = 0usize;
-    for index in 1..logits.len() {
-        if logits[index] > logits[best] {
-            best = index;
-        }
-    }
-    best as u32
 }
 
 fn fail(uart: &mut Uart, message: &str) -> ! {

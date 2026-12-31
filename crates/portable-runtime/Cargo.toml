@@ -4,8 +4,18 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.94"
 license = "MIT"
-description = "No-allocation memory planning and bounded physical-region allocation"
+description = "No-allocation memory planning, bounded physical-region allocation, and portable inference orchestration"
 
 [dependencies]
 arm64-boot-contract = { path = "../arm64-boot-contract" }
+arm64-feature-policy = { path = "../arm64-feature-policy" }
 fdt-memory-map = { path = "../fdt-memory-map" }
+backend-aarch64 = { path = "../../vendor/baremetal-llm-core/backends/aarch64" }
+backend-scalar = { path = "../../vendor/baremetal-llm-core/backends/scalar" }
+compute = { path = "../../vendor/baremetal-llm-core/crates/compute" }
+inference-core = { path = "../../vendor/baremetal-llm-core/crates/inference-core" }
+platform-api = { path = "../../vendor/baremetal-llm-core/crates/platform-api" }
+tokenizer = { path = "../../vendor/baremetal-llm-core/crates/tokenizer" }
+
+[dev-dependencies]
+model-format = { path = "../../vendor/baremetal-llm-core/crates/model-format" }

@@ -110,7 +110,15 @@ name = "portable-runtime"
 version = "0.1.0"
 dependencies = [
  "arm64-boot-contract",
+ "arm64-feature-policy",
+ "backend-aarch64",
+ "backend-scalar",
+ "compute",
  "fdt-memory-map",
+ "inference-core",
+ "model-format",
+ "platform-api",
+ "tokenizer",
 ]
 
 [[package]]
