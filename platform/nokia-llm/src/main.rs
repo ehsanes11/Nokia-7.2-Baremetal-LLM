@@ -58,7 +58,9 @@ use nokia_llm::mmu::enable_el1_mmu_and_caches;
 #[cfg(not(feature = "emmc-gpt-probe"))]
 use nokia_llm::mmu::TWO_MIB;
 #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
-use nokia_llm::mmu::{enable_el1_mmu_and_caches_with_mmio, NOKIA_SDHCI1_BASE};
+use nokia_llm::mmu::{
+    enable_el1_mmu_and_caches_with_mmio_pages, NOKIA_SDHCI1_BASE, NOKIA_SDHCI1_CMDQ_BASE,
+};
 use nokia_llm::mmu::{NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK};
 #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
 use nokia_llm::model_store::parse_model_store_header;
@@ -399,8 +401,10 @@ fn run_timed_generation<P: WorkerPool>(
 #[cfg(feature = "emmc-gpt-probe")]
 fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
     writeln!(console, "\n--- STAGE A: READ-ONLY EMMC GPT PROBE ---").ok();
-    // SAFETY: `NOKIA_SDHCI1_BASE` (`0x0c0c_4000`) was mapped as 4 KiB Device-nGnRnE.
+    // SAFETY: `NOKIA_SDHCI1_BASE` (`0x0c0c_4000`) and `NOKIA_SDHCI1_CMDQ_BASE`
+    // (`0x0c0c_5000`) were mapped as 4 KiB Device-nGnRnE pages.
     let raw_snap = unsafe { ReadOnlySdhci::peek_snapshot(NOKIA_SDHCI1_BASE) };
+    let cqe_snap = unsafe { ReadOnlySdhci::peek_cqe_snapshot(NOKIA_SDHCI1_CMDQ_BASE) };
     writeln!(
         console,
         "SDHCI @ {:#x}: ver={:#06x} cap0={:#010x}",
@@ -409,11 +413,37 @@ fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
     .ok();
     writeln!(
         console,
-        " pstate={:#010x} hostctl={:#04x} pwr={:#04x} clk={:#06x}",
+        " pre: pstate={:#010x} hostctl={:#04x} pwr={:#04x} clk={:#06x}",
         raw_snap.present_state,
         raw_snap.host_ctrl1(),
         raw_snap.power_ctrl(),
         raw_snap.clock_ctrl()
+    )
+    .ok();
+    writeln!(
+        console,
+        " pre: ist_en={:#06x} est_en={:#06x} sig_en={:#010x} hctl2={:#06x}",
+        raw_snap.int_stat_en, raw_snap.err_stat_en, raw_snap.sig_en, raw_snap.hostctl2
+    )
+    .ok();
+    writeln!(
+        console,
+        " pre: xfer={:#06x} blksz={:#06x} blkcnt={:#06x} sdma32={:#010x}",
+        raw_snap.transfer_mode,
+        raw_snap.block_size,
+        raw_snap.block_count,
+        raw_snap.sdma_or_blkcnt32
+    )
+    .ok();
+    writeln!(
+        console,
+        "CQE @ {:#x}: ver={:#x} cfg={:#x}(en={}) ctl={:#x} is={:#x}",
+        NOKIA_SDHCI1_CMDQ_BASE,
+        cqe_snap.ver,
+        cqe_snap.cfg,
+        u8::from(cqe_snap.enabled()),
+        cqe_snap.ctl,
+        cqe_snap.is
     )
     .ok();
     flush_fb_barrier();
@@ -426,6 +456,18 @@ fn run_emmc_gpt_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
             fail(console, "SDHCI not powered/clocked by ABL");
         }
     };
+    let post = sdhci.initial_snapshot();
+    writeln!(
+        console,
+        " post: hostctl={:#04x} ist_en={:#06x} est_en={:#06x} sig_en={:#x} ist={:#x}",
+        post.host_ctrl1(),
+        post.int_stat_en,
+        post.err_stat_en,
+        post.sig_en,
+        post.int_status
+    )
+    .ok();
+    flush_fb_barrier();
 
     let mut lba0 = [0u8; SECTOR_BYTES];
     if let Err(e) = sdhci.read_sector(0, &mut lba0) {
@@ -777,20 +819,21 @@ pub extern "C" fn rust_main(
         Err(_) => fail(&mut console, "fdt_smp rejected live FDT"),
     };
 
-    // 3. Enable XPU-safe EL1 identity MMU + I/D-cache (+ 4 KiB SDHCI MMIO if enabled).
+    // 3. Enable XPU-safe EL1 identity MMU + I/D-cache (+ verified SDHCI MMIO pages if enabled).
     let fb_map_range = PhysicalRange::new(NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE);
     #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
-    // SAFETY: Single-core EL1 bring-up; `NOKIA_SDHCI1_BASE` verified from SDM660 DTB.
+    // SAFETY: Single-core EL1 bring-up; `hc_mem` (`0x0c0c_4000`) and `cmdq_mem`
+    // (`0x0c0c_5000`) are verified from SDM660 DTB `/soc/sdhci@c0c4000`.
     let mmu = match unsafe {
-        enable_el1_mmu_and_caches_with_mmio(
+        enable_el1_mmu_and_caches_with_mmio_pages(
             desc.ram(),
             desc.reservations(),
             fb_map_range,
-            Some(NOKIA_SDHCI1_BASE),
+            &[NOKIA_SDHCI1_BASE, NOKIA_SDHCI1_CMDQ_BASE],
         )
     } {
         Ok(report) => report,
-        Err(_) => fail(&mut console, "EL1 MMU + SDHCI page enable failed"),
+        Err(_) => fail(&mut console, "EL1 MMU + SDHCI pages enable failed"),
     };
     #[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
     // SAFETY: Single-core EL1 bring-up with M=0 C=0 I=0 verified above.
