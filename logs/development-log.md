@@ -317,3 +317,22 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
   - `ALL cores (8c)`: **`pf=280.00`** (**`1.83×` prefill**) `dec=50.97 tok/s (0.99x) match=OK`
 - `HEAP: peak_live=3591503 B peak_blk=4538496 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, **`SMP TOKEN PARITY (64/64): PASS`**, **`NOKIA 7.2 BARE-METAL SMP LLM PASS`**, 104 px top margin cleared the teardrop camera notch cleanly.
 - Architectural insight: batched prefill scales cleanly up to `1.83×` on 8 cores, while batch=1 decode on tiny `dim=288` `stories15M` is barrier/synchronization-bound per matvec; decode SMP speedup requires larger hidden dimensions (`dim >= 576–2048`) or coarser work partitioning.
+
+
+## 2026-12-31 — RECORD SMASHED on physical Nokia 7.2 (`boot_b`): 278.90 tok/s decode (5.42×) & 801.15 tok/s prefill (5.23×)
+
+### Root-Cause Diagnosis & Fix (`baa66df`)
+
+- Inspected `vendor/baremetal-llm-core/crates/inference-core/src/lib.rs` (`matvec_fused`, RoPE, attention, quantization) and `platform-api/src/lib.rs`: batch=1 decode dispatches fused matvecs through `WorkerPool::run_chunked` and `run_chunked_bytes`, whose `platform-api` defaults execute **serially on the caller**. Because `SmpPoolView` had only overridden `run()`, decode ran serially on the 1.843 GHz Silver primary core in `99bb362`.
+- Overrode `run_chunked` and `run_chunked_bytes` in parallel on `SmpPoolView`, added a bounded `HYBRID_SPIN_ITERS = 2048` spin-before-`wfe` poll on `target_epoch`/`done_workers`/`driver_done`, and added `exec_on_slot` + `view_from_driver` to run dedicated `1x Gold` and `4x Gold L2` (same-cluster) benchmarks alongside `1x Silver` and `ALL 8 cores`.
+
+### Verified Directly on Physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`, `stories15M-q4_0.gguf`, 64 tokens)
+
+- `IMG: base=0x80080000 size=0x146000 relocs=1551`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x100000000 size=64 MiB stacks=0x104000000 (Bank 1)`.
+- `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `INITRD: 0x83400000..0x846318e0 (19077344 B)`, `MODEL: vocab=32000 layers=6 dim=288 load=54226 us`.
+- 4-way benchmark results:
+  - `1x Silver   (1c)`: `pf=153.30 dec= 51.43 tok/s (1.00x) match=OK`
+  - `1x Gold     (1c)`: `pf=140.50 dec= 57.60 tok/s (1.11x) match=OK`
+  - `4x Gold L2  (4c)`: `pf=463.13 dec=181.38 tok/s (3.52x) match=OK`
+  - `ALL cores   (8c)`: **`pf=801.15 (5.23x) dec=278.90 tok/s (5.42x) match=OK`**
+- `HEAP: peak_live=3591503 B peak_blk=4538496 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.

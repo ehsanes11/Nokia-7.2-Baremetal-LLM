@@ -2,22 +2,23 @@
 
 Freestanding `#![no_std]` AArch64 Rust LLM inference runtime running directly on **physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660)** hardware — zero Linux kernel, zero Android userspace, zero GIC/IRQ/clock/PMIC driver hacks.
 
-> **Status: WORKING ON PHYSICAL SILICON (2026-12-31).** All 5 Nokia 7.2 hardware gates are closed and verified directly on physical SDM660 silicon. `platform/nokia-llm` boots directly on Nokia 7.2 (`boot_b` and RAM-only `fastboot boot`), brings up **all 8/8 Kryo 260 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, enables XPU-safe EL1 identity MMU + I/D-caches, renders live text directly onto the `1080×2340` continuous-splash framebuffer (`0x9d40_0000`, `Xrgb8888`, `stride=4320`), and runs real open-weight GGUF inference (`stories15M-q4_0.gguf`) with verified **64/64 SMP token parity** and **zero-leak heap reclamation**.
+> **Status: WORKING ON PHYSICAL SILICON (2026-12-31).** All 5 Nokia 7.2 hardware gates are closed and verified directly on physical SDM660 silicon. `platform/nokia-llm` boots directly on Nokia 7.2 (`boot_b` and RAM-only `fastboot boot`), brings up **all 8/8 Kryo 260 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, enables XPU-safe EL1 identity MMU + I/D-caches, renders live text directly onto the `1080×2340` continuous-splash framebuffer (`0x9d40_0000`, `Xrgb8888`, `stride=4320`), and runs real open-weight GGUF inference (`stories15M-q4_0.gguf`) at **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** with verified **64/64 SMP token parity** and **zero-leak heap reclamation**.
 
 ## Verified Physical Nokia 7.2 Results (`stories15M-q4_0.gguf`, 64 tokens)
 
-Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_EL0 = 19.2 MHz`, EL1 MMU+caches ON, `aarch64-neon`, zero-copy GGUF initrd at `0x8340_0000..0x8463_18e0`, 64 MiB Bank 1 heap at `0x1_0000_0000`, secondary stacks at `0x1_0400_0000`, booted directly from `boot_b`):
+Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_EL0 = 19.2 MHz`, EL1 MMU+caches ON, `aarch64-neon`, zero-copy GGUF initrd at `0x8340_0000..0x8463_18e0`, 64 MiB Bank 1 heap at `0x1_0000_0000`, secondary stacks at `0x1_0400_0000`, booted directly from `boot_b`, commit `baa66df`):
 
-| Configuration | Online Cores | Prefill (`tok/s`) | Prefill Scaling | Decode (`tok/s`) | Token Parity |
+| Configuration | Online Cores | Prefill (`tok/s`) | Decode (`tok/s`) | Decode Scaling | Token Parity |
 |---|---:|---:|---:|---:|---|
-| `1x Silver` (primary boot core) | 1 | `153.12` | `1.00×` | `51.31` | Baseline (64/64) |
-| `Gold+Silver` (4 Gold + primary) | 5 | `249.68` | `1.63×` | `50.98` | `64/64 OK` |
-| `ALL cores` (4 Gold + 4 Silver) | 8 | **`280.00`** | **`1.83×`** | `50.97` | `64/64 OK` |
+| `1x Silver` (primary boot core) | 1 | `153.30` | `51.43` | `1.00×` | Baseline (64/64) |
+| `1x Gold` (single Gold core) | 1 | `140.50` | `57.60` | `1.11×` | `64/64 OK` |
+| `4x Gold L2` (same-cluster Gold only) | 4 | `463.13` | `181.38` | `3.52×` | `64/64 OK` |
+| `ALL cores` (4 Gold + 4 Silver) | 8 | **`801.15`** (`5.23×`) | **`278.90`** | **`5.42×`** | `64/64 OK` |
 
-- **PSCI 1.0 bring-up:** `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0` (lock-free `wfe`/`sev` fork-join `WorkerPool`; zero GIC/IPI needed).
+- **PSCI 1.0 bring-up & SMP dispatch:** `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0` with hybrid spin-before-`wfe` fork-join barrier (`HYBRID_SPIN_ITERS = 2048`) and parallel `run_chunked`/`run_chunked_bytes` overrides (unlocking parallel `matvec_fused`, RoPE, attention, and quantization during decode; zero GIC/IPI needed).
 - **MMU & XPU safety:** `sctlr=0xc01805`, `wb_2m=2923` (Normal WB-WA safe RAM), `fb_nc_2m=5` (Normal Non-Cacheable splash FB), `skip_res=124` (Qualcomm TrustZone/Hyp/Modem/ADSP/CDSP static carveouts left unmapped to prevent speculative XPU faults).
 - **Memory & zero-leak integrity:** `peak_live=3,591,503 B`, `peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 → after1=1,294,495 → after2=1,294,495` (`free_blks=1`, `ok=true`).
-- **Scaling note:** Batched prefill scales cleanly up to **1.83×** across all 8 cores. Batch=1 decode on tiny `dim=288` `stories15M` is fork-join barrier-bound per matvec (`51.31` vs `50.97 tok/s`), whereas larger models (`dim >= 576–2048`) have substantially more compute per barrier.
+- **Root-cause scaling insight:** An earlier SMP pass (`99bb362`) saw flat `~51 tok/s` decode because `SmpPoolView` inherited `platform-api`'s serial default `run_chunked` / `run_chunked_bytes` (used by `inference-core::matvec_fused` on batch=1 decode) and paid `wfe`/`sev` latency at every barrier. Overriding both in parallel plus bounded hot-spin (`baa66df`) delivered **5.42× decode** and **5.23× prefill** scaling across all 8 cores (**18.6× faster** than QEMU `virt` emulation).
 
 ### Also Validated on Bare-Metal QEMU `virt` (`-cpu cortex-a57`, EL1 MMU + I/D-caches ON)
 - `stories260K.gguf` (`F32`, 1.13 MiB): 24/24 exact tokens, NEON `249.44 tok/s` vs Scalar `126.90 tok/s`, zero-leak PASS.

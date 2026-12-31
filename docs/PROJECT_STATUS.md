@@ -1,8 +1,8 @@
 # Project status
 
-**Current phase:** **8-CORE BARE-METAL SMP LLM INFERENCE VERIFIED ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` booted directly from `boot_b` with **all 8/8 cores online (4 Gold + 4 Silver)** via PSCI 1.0 SMC, streaming 64 exact tokens of `stories15M-q4_0.gguf` (`64/64 SMP TOKEN PARITY: PASS`, `153.12 → 249.68 → 280.00 tok/s` prefill scaling **1.83×**, `51.31 tok/s` decode, zero-leak reclamation, 104 px top camera-notch clearance)
+**Current phase:** **8-CORE BARE-METAL SMP LLM RECORD VERIFIED ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` (`baa66df`) booted directly from `boot_b` with **all 8/8 cores online (4 Gold + 4 Silver)** via PSCI 1.0 SMC, achieving **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** on `stories15M-q4_0.gguf` (`64/64 SMP TOKEN PARITY: PASS`, zero-leak reclamation, 104 px notch clearance)
 
-**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **single-core (`51.83 tok/s`) and 8-core PSCI 1.0 SMP (`280.00 tok/s` prefill, 1.83× speedup, 8/8 online) bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) silicon**
+**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) at `278.90 tok/s` decode (`5.42×`) and `801.15 tok/s` prefill (`5.23×`)**
 
 **Last updated:** 2026-12-31
 
@@ -69,10 +69,20 @@
     - Insight: batched prefill scales cleanly up to **1.83×** across 8 cores, while batch=1 decode on tiny `dim=288` `stories15M` is barrier/synchronization-bound per matvec (parallel decode speedup requires larger layer dimensions such as `dim >= 576–2048` or reduced barrier frequency).
   - Integrity: `HEAP: peak_live=3,591,503 B peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`, 104 px top margin cleared the teardrop camera notch cleanly.
 
+- **Executed optimized 4-way 8-core PSCI 1.0 SMP bare-metal LLM benchmark on physical Nokia 7.2 (`DDV_sprout`, SDM660) booted directly from `boot_b` (`baa66df`, parallel `run_chunked`/`run_chunked_bytes` + hybrid spin-before-`wfe` barrier + Gold-cluster driver, `stories15M-q4_0.gguf` zero-copy initrd at `0x8340_0000..0x8463_18e0`):**
+  - `IMG: base=0x80080000 size=0x146000 relocs=1551`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x100000000 size=64 MiB stacks=0x104000000 (Bank 1)`.
+  - **`PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`**, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `MODEL: vocab=32000 layers=6 dim=288 load=54226 us`.
+  - 4-way 64-token benchmark on physical silicon:
+    - `1x Silver (1c)`: prefill `153.30 tok/s`, decode `51.43 tok/s` (`1.00×`), `match=OK`.
+    - `1x Gold (1c)`: prefill `140.50 tok/s`, decode `57.60 tok/s` (`1.11×`), `match=OK`.
+    - `4x Gold L2 (4c)`: prefill `463.13 tok/s`, decode **`181.38 tok/s` (`3.52×`)**, `match=OK`.
+    - `ALL cores (8c)`: prefill **`801.15 tok/s` (`5.23×`)**, decode **`278.90 tok/s` (`5.42×`)**, `match=OK`.
+  - Root-cause explanation: our first SMP build (`99bb362`) saw flat `~51 tok/s` decode because `SmpPoolView` did not override `platform_api::WorkerPool::run_chunked` / `run_chunked_bytes` (which `inference-core::matvec_fused`, RoPE, attention, and quantization invoke during batch=1 decode, falling back to serial execution on the Silver caller) and used pure `wfe`/`sev` barriers. Adding parallel `run_chunked`/`run_chunked_bytes` + bounded `HYBRID_SPIN_ITERS = 2048` spin-before-`wfe` (`baa66df`) unlocked **5.42× decode** and **5.23× prefill** across all 8 cores.
+  - Integrity: `HEAP: peak_live=3,591,503 B peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
 ## Active work
 
-- Explore larger model loading beyond the ~34 MiB ABL initrd slot (`0x8340_0000..0x8560_0000`) — e.g., read-only storage/partition or USB staging for `SmolLM2-135M-Instruct-Q4_0.gguf` (`91.89 MiB`) and larger models where 8-core SMP accelerates decode as well as prefill.
-- Benchmark Gold-core-only (`4G`) primary/worker execution and tune fork-join threshold/partitioning for larger hidden dimensions.
+- Explore larger model loading beyond the ~34 MiB ABL initrd slot (`0x8340_0000..0x8560_0000`) — e.g., read-only storage/partition or USB staging to run `SmolLM2-135M-Instruct-Q4_0.gguf` (`91.89 MiB`) and larger models at 8-core bare-metal speed on physical Nokia 7.2.
 
 ## Test and validation results
 
@@ -130,6 +140,7 @@
   - **`PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`**, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `INITRD 0x8340_0000..0x8463_18e0 (19,077,344 B)`, `MODEL load=54,030 us`, `CNTFRQ=19,200,000 Hz`.
   - Benchmark (`64 tokens`, `match=OK` across all 3 configs): `1x Silver (1c)` prefill `153.12` / decode `51.31 tok/s`; `Gold+Silver (5c)` prefill `249.68` (`1.63×`) / decode `50.98 tok/s`; `ALL cores (8c)` prefill **`280.00 tok/s` (`1.83×`)** / decode `50.97 tok/s`.
   - `HEAP peak_live=3,591,503 B peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+- **Physical Nokia 7.2 (`DDV_sprout`, SDM660) optimized 4-way 8-core SMP benchmark (`baa66df`, parallel `run_chunked`/`run_chunked_bytes` + hybrid spin-before-`wfe`, 2026-12-31, `boot_b`):** **PASSED** — `1x Silver (1c)`: `pf=153.30 / dec=51.43 tok/s (1.00×)`; `1x Gold (1c)`: `pf=140.50 / dec=57.60 tok/s (1.11×)`; `4x Gold L2 (4c)`: `pf=463.13 / dec=181.38 tok/s (3.52×)`; `ALL cores (8c)`: **`pf=801.15 (5.23×) / dec=278.90 tok/s (5.42×)`**; `64/64 SMP TOKEN PARITY: PASS`; `RECLAIM: 1,294,495 → 1,294,495 → 1,294,495 (free_blks=1, ok=true)`.
 
 ## Nokia 7.2 Hardware-Gate Checklist (ALL 5 GATES CLOSED — 2026-12-31)
 

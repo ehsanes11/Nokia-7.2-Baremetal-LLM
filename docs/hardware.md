@@ -160,3 +160,19 @@ Booted `tmp/nokia-llm-smp-boot.img` (with secondary core stacks placed in upper 
 - **PSCI 1.0 bring-up:** `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon` (zero GIC/IRQ/clock/PMIC MMIO).
 - **MMU, Heap & Integrity:** `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x1_0000_0000 size=64 MiB stacks=0x1_0400_0000`, `peak_live=3,591,503 B`, `peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`, 104 px top margin cleared the teardrop camera notch.
 - **Scaling analysis:** Batched prefill scales cleanly (`1.83×` across 8 cores), while batch=1 autoregressive decode on tiny `dim=288` `stories15M` is fork-join barrier/synchronization-bound per matvec; decode SMP scaling requires larger hidden dimensions (`dim >= 576–2048`) or coarser work partitioning.
+
+
+## Optimized 4-way 8-core SMP benchmark — 2026-12-31 (`boot_b`, commit `baa66df`)
+
+After overriding `platform_api::WorkerPool::run_chunked` and `run_chunked_bytes` in parallel (fixing the serial default previously taken by `inference-core::matvec_fused`, RoPE, attention, and quantization during batch=1 decode), adding bounded hybrid spin-before-`wfe` (`HYBRID_SPIN_ITERS = 2048`), and adding a dedicated Gold-cluster driver (`exec_on_slot` + `view_from_driver`), `tmp/nokia-llm-gold-bench-boot.img` ran all 4 configurations on `stories15M-q4_0.gguf` (64 tokens) directly on physical Nokia 7.2 (`boot_b`):
+
+| Configuration | Active cores | Prefill (`tok/s`) | Decode (`tok/s`) | Decode scaling | Token parity |
+|---|---:|---:|---:|---:|---|
+| `1x Silver` (primary boot core) | 1 | `153.30` | `51.43` | `1.00×` | Baseline (64/64) |
+| `1x Gold` (single Gold core) | 1 | `140.50` | `57.60` | `1.11×` | `64/64 OK` |
+| `4x Gold L2` (same-cluster Gold only) | 4 | `463.13` | `181.38` | `3.52×` | `64/64 OK` |
+| `ALL cores` (4 Gold + 4 Silver) | 8 | **`801.15`** (`5.23×`) | **`278.90`** | **`5.42×`** | `64/64 OK` |
+
+- `IMG: base=0x80080000 size=0x146000 relocs=1551`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip_res=124`, `HEAP: base=0x100000000 size=64 MiB stacks=0x104000000 (Bank 1)`.
+- `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `INITRD: 0x83400000..0x846318e0 (19077344 B)`, `MODEL: vocab=32000 layers=6 dim=288 load=54226 us`.
+- `HEAP: peak_live=3591503 B peak_blk=4538496 B`, `RECLAIM: base=1294495 after1=1294495 after2=1294495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
