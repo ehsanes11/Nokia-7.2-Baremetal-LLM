@@ -360,13 +360,14 @@ A read-only recursive capture (uid 2000) enumerated all 14 children of `/proc/de
 | `secure_region` | `0x05c0_0000` (92 MiB) | `0x0040_0000` (4 MiB) | `[0x0, 0xffff_ffff]` | `shared-dma-pool`, `reusable` |
 | `venus_fw_region` | `0x0080_0000` (8 MiB) | `0x0040_0000` (4 MiB) | `[0x8000_0000, 0xa000_0000)` | `shared-dma-pool`, `reusable` |
 
-Upper RAM bank `0x1_0000_0000..0x1_fd8c_0000` (~3.96 GiB) has zero `/reserved-memory` entries in the exported DT. Because `/sys/firmware/fdt` (mode `0400`) and `/proc/iomem` remain inaccessible to uid 2000, any bootloader-injected FDT `/memreserve/` entries remain **UNKNOWN** until parsed from the live `x0` FDT at boot time.
+Upper RAM bank `0x1_0000_0000..0x1_fd8c_0000` (~3.96 GiB) has zero `/reserved-memory` entries in the exported DT. Live bare-metal inspection from ABL `x0 = 0x8320_0000` (`totalsize = 410,052` bytes) via `platform/nokia-probe` on 2026-12-31 confirmed **`/memreserve/ count = 0`**, `static /reserved-memory = 9` (`0x8560_0000..0x9f80_0000`), `shared-dma-pool(reusable) = 5` (172 MiB), and `other unresolved dynamic = 0`.
 
 ### Continuous-splash framebuffer linkage
 
 - `/soc/qcom,mdss_mdp@c900000` (`compatible=qcom,mdss_mdp`, `status=ok`, `reg=<0x0c900000 0x90000 0x0c9b0000 0x1040>`).
 - `/soc/qcom,mdss_mdp@c900000/qcom,mdss_fb_primary/qcom,cont-splash-memory/linux,contiguous-region` = phandle `0x0268`, resolving directly to `/reserved-memory/splash_region@9d400000` (`0x9d40_0000`, 35 MiB).
-- Active panel in `chosen/bootargs` and `/sys/class/graphics/fb0`: `tianma ft8719 fhdplus video mode dsi panel` (`1080×2340`, 60 Hz, MIPI DSI video mode). ABL-stage splash pixel format and stride before Linux `mdss_fb` initialization remain **UNKNOWN**.
+- Active panel in `chosen/bootargs` and `/sys/class/graphics/fb0`: `tianma ft8719 fhdplus video mode dsi panel` (`1080×2340`, 60 Hz, MIPI DSI video mode).
+- **VERIFIED live at ABL handoff (2026-12-31 via `platform/nokia-probe`):** `0x9d40_0000` is active continuous-splash scanout RAM with exact pixel format **`Xrgb8888` (32 bpp)** and **tight `stride = 4320` bytes/row** (`1080 × 4`).
 
 ### SoC identity reconciliation
 

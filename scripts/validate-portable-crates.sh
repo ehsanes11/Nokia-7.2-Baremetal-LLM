@@ -23,4 +23,10 @@ cargo +1.94.0 clippy --manifest-path platform/nokia-probe/Cargo.toml \
 cargo +1.94.0 build --manifest-path platform/nokia-probe/Cargo.toml \
     --target aarch64-unknown-none --features baremetal,splash-9d400000,fmt-rgb888 \
     --release --locked --offline
+cargo +1.94.0 clippy --manifest-path platform/nokia-llm/Cargo.toml \
+    --target aarch64-unknown-none --features baremetal \
+    --locked --offline -- -D warnings
+cargo +1.94.0 build --manifest-path platform/nokia-llm/Cargo.toml \
+    --target aarch64-unknown-none --features baremetal \
+    --release --locked --offline
 bash scripts/qemu-memory-smoke.sh

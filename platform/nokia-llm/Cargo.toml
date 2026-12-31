@@ -1,0 +1,34 @@
+[package]
+name = "nokia-llm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+build = "build.rs"
+
+[features]
+default = []
+baremetal = []
+
+[lib]
+name = "nokia_llm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nokia-llm"
+path = "src/main.rs"
+required-features = ["baremetal"]
+
+[dependencies]
+arm64-boot-contract = { path = "../../crates/arm64-boot-contract" }
+arm64-feature-policy = { path = "../../crates/arm64-feature-policy" }
+fb-console = { path = "../../crates/fb-console" }
+fdt-memory-map = { path = "../../crates/fdt-memory-map" }
+portable-runtime = { path = "../../crates/portable-runtime" }
+backend-aarch64 = { path = "../../vendor/baremetal-llm-core/backends/aarch64" }
+backend-scalar = { path = "../../vendor/baremetal-llm-core/backends/scalar" }
+compute = { path = "../../vendor/baremetal-llm-core/crates/compute" }
+inference-core = { path = "../../vendor/baremetal-llm-core/crates/inference-core" }
+model-format = { path = "../../vendor/baremetal-llm-core/crates/model-format" }
+platform-api = { path = "../../vendor/baremetal-llm-core/crates/platform-api" }
+tokenizer = { path = "../../vendor/baremetal-llm-core/crates/tokenizer" }

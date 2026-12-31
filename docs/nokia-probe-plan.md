@@ -1,6 +1,19 @@
 # Nokia 7.2 First-Boot Diagnostic Probe Plan (`platform/nokia-probe`)
 
-**Status:** Build-verified offline (`aarch64-unknown-none`, PIE AArch64 `Image`). **NOT YET BOOTED ON DEVICE.** Blocked pending Gate 4 confirmation and explicit user authorization.
+**Status:** **BOOTED & VERIFIED ON PHYSICAL NOKIA 7.2 (2026-12-31)** via non-destructive RAM-only `fastboot boot`. All 5 hardware gates are now closed.
+
+## 0. Verified Physical Silicon Results (2026-12-31)
+
+| Field | Verified live value (`nokia-probe-boot-xrgb-4320.img`) |
+|---|---|
+| Framebuffer | `0x9d40_0000`, `1080×2340`, **`Xrgb8888 (32bpp)`**, **tight `stride = 4320`** (RED/GREEN/BLUE/WHITE bars exact) |
+| Image runtime load | `base = 0x8008_0000`, `size = 0x1a000`, `relocs = 54` |
+| Entry state | `CurrentEL = 1 (raw=0x4)`, `M=0 C=0 I=0`, `SCTLR_EL1 = 0x0000000000c00800`, `MAIR_EL1 = 0x00000000ffbb4400`, `TCR_EL1 = 0x000000018080351f` |
+| Handoff registers | `x0 = fdt_ptr = 0x8320_0000` (`contract=PASS`), `x1=0`, `x2=0`, `x3=0` |
+| Boot-core CPU ID | `MIDR_EL1 = 0x51af8014` (`imp=0x51 part=0x801 r10p4`), `PFR0 = 0x0000000001002222`, `ISAR0 = 0x0000000000011120`, `ISAR1 = 0x0` → `neon=1 fp16=0 dotprod=0 i8mm=0 sve=0`, `policy_backend = aarch64-neon` |
+| Live ABL FDT | `totalsize = 410,052 B`, `RAM[0] = 0x8000_0000..0x1_0000_0000` (2048 MiB), `RAM[1] = 0x1_0000_0000..0x1_fd8c_0000` (4056 MiB), `/memreserve/ count = 0`, `static /reserved-memory = 9` (`0x8560_0000..0x9f80_0000`), `shared-dma-pool(reusable) = 5` (172 MiB), `other unresolved dynamic = 0`, `/chosen initrd = none` |
+| Gate 4 boot.img v1 | `header_version=1`, `page_size=4096`, `--base 0x00000000`, `kernel_addr=0x00008000`, `ramdisk_addr=0x01000000`, `second_addr=0x00f00000`, `tags_addr=0x00000100`, `os_version=9.0.0`, `patch=2019-12`, payload `Image.gz-dtb` |
+| Rollback | Clean return to untouched Android via power hold |
 
 ## 1. Purpose & Non-Destructive Safety Guarantees
 

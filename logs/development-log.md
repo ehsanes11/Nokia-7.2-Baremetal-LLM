@@ -230,3 +230,25 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 - Updated `docs/hardware.md`, `docs/device-tree.md`, and `docs/PROJECT_STATUS.md` with verified read-only facts and updated the hardware-gate checklist.
 - Added `#![no_std]` / `#![forbid(unsafe_code)]` crate `crates/fb-console` with built-in 8×16 ASCII bitmap font, integer scaling, scrolling, padded-stride preservation, and `Rgb888`/`Bgr888`/`Xrgb8888`/`Xbgr8888`/`Bgrx8888` pixel encoding + unit tests.
 - Added `DynamicReservationPolicy` (`FailClosed` default vs. `IgnoreReusableSharedDmaPool`) and `DynamicPoolInfo` to `crates/fdt-memory-map` (and `MemoryPlan::from_fdt_with_policy` in `crates/portable-runtime`) so Linux `shared-dma-pool` + `reusable` pools can be inspected/excluded by explicit policy while all non-reusable or `no-map` dynamic pools still fail closed.
+
+
+## 2026-12-31 — physical Nokia 7.2 first-boot verification (all 5 gates closed) & `platform/nokia-llm` bring-up
+
+### Verified on Physical Nokia 7.2 (`DDV_sprout`, SDM660) via RAM-Only `fastboot boot`
+
+- Closed Gate 4 from the user's Nokia 7.2 Android 9 `boot.img`: `header_version=1`, `page_size=4096`, `kernel_addr=0x00008000`, `ramdisk_addr=0x01000000`, `second_addr=0x00f00000`, `tags_addr=0x00000100` (`--base 0x00000000`), `os_version=9.0.0`, `patch=2019-12`, `Image.gz-dtb` payload (gzipped AArch64 `Image` + 4 concatenated appended DTBs).
+- Booted `platform/nokia-probe` non-destructively via `fastboot boot` (3 iterations confirming `Xrgb8888` + tight `stride=4320`):
+  - Exact framebuffer: `0x9d40_0000`, `1080×2340`, `Xrgb8888 (32bpp)`, `stride=4320` (RED/GREEN/BLUE/WHITE calibration bars exact, crisp `scale=2` text).
+  - Exact entry state: `CurrentEL=1 (raw=0x4)`, `M=0 C=0 I=0`, `SCTLR_EL1=0x0000000000c00800`, `MAIR_EL1=0x00000000ffbb4400`, `TCR_EL1=0x000000018080351f`, `x0=0x83200000`, `x1=x2=x3=0`, PIE load `base=0x8008_0000` (`size=0x1a000`, `relocs=54`).
+  - Exact boot-core CPU ID: `MIDR_EL1=0x51af8014` (`imp=0x51 part=0x801 r10p4`), `PFR0=0x0000000001002222`, `ISAR0=0x0000000000011120`, `ISAR1=0x0` → `neon=1`, `fp16=dotprod=i8mm=sve=0`, `policy_backend=aarch64-neon`.
+  - Exact live ABL FDT (`totalsize=410,052 B`): `RAM[0]=0x8000_0000..0x1_0000_0000` (2048 MiB), `RAM[1]=0x1_0000_0000..0x1_fd8c_0000` (4056 MiB), `/memreserve/ count=0`, `static /reserved-memory=9` (`0x8560_0000..0x9f80_0000`), `shared-dma-pool(reusable)=5` (172 MiB), `other unresolved dynamic=0`, `/chosen initrd=none`.
+
+### Implemented
+
+- Updated `docs/PROJECT_STATUS.md`, `docs/hardware.md`, `docs/device-tree.md`, `docs/nokia-probe-plan.md`, and this log with all verified physical first-boot facts (all 5 hardware gates closed).
+- Added `platform/nokia-llm` targeting physical Nokia 7.2:
+  - Position-independent AArch64 `Image` (`_image_start` + self-relocating `.rela.dyn`, preserving `x0..x3`, verifying `CurrentEL=1` and `M=0 C=0 I=0`).
+  - Live `fb-console` (`0x9d40_0000`, `1080×2340`, `Xrgb8888`, `stride=4320`, `scale=2`).
+  - XPU-safe EL1 identity MMU (`platform/nokia-llm/src/mmu.rs`): maps safe Bank 0 + Bank 1 2 MiB blocks as Normal WB-WA Inner-Shareable, maps `splash_region@9d40_0000..0x9de0_0000` (10 MiB active framebuffer) as Normal Non-Cacheable (`MAIR Attr2 = 0x44`) so screen updates appear live without XPU exposure, and leaves all other static `/reserved-memory` carveouts (`0x8560_0000..0x9f80_0000`) and low MMIO (`< 0x8000_0000`) completely unmapped (`0`).
+  - Live FDT planning with `IgnoreReusableSharedDmaPool` (failing closed on any unknown dynamic reservation) and a 64 MiB reclaiming `BoundedHeap` placed strictly inside upper Bank 1 (`>= 0x1_0000_0000`).
+  - Zero-copy GGUF loading from ABL `/chosen/linux,initrd-{start,end}` (packed with `models/stories15M-q4_0.gguf` as ramdisk) with `aarch64-neon` 64-token generation, `CNTFRQ_EL0`/`CNTVCT_EL0` tok/s telemetry, peak heap, and zero-leak reclamation check rendered directly to the Nokia 7.2 screen.

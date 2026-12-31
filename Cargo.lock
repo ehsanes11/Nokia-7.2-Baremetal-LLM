@@ -97,6 +97,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nokia-llm"
+version = "0.1.0"
+dependencies = [
+ "arm64-boot-contract",
+ "arm64-feature-policy",
+ "backend-aarch64",
+ "backend-scalar",
+ "compute",
+ "fb-console",
+ "fdt-memory-map",
+ "inference-core",
+ "model-format",
+ "platform-api",
+ "portable-runtime",
+ "tokenizer",
+]
+
+[[package]]
 name = "nokia-probe"
 version = "0.1.0"
 dependencies = [

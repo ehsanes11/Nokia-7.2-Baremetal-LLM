@@ -1,0 +1,15 @@
+#![no_std]
+
+//! Bare-metal LLM runtime support modules for physical Nokia 7.2 (`DDV_sprout`,
+//! Qualcomm SDM660).
+//!
+//! All hardware addresses and display parameters in this crate come directly
+//! from verified live Nokia 7.2 first-boot silicon telemetry (`platform/nokia-probe`):
+//! - Entry: `CurrentEL=1`, `M=0 C=0 I=0`, `x0=fdt_ptr`, `x1=x2=x3=0`
+//! - Framebuffer: `0x9d40_0000` (`splash_region@9d400000`, 35 MiB), `1080×2340`,
+//!   `Xrgb8888`, tight `stride = 4320`
+//! - RAM: Bank 0 `0x8000_0000..0x1_0000_0000`, Bank 1 `0x1_0000_0000..0x1_fd8c_0000`
+
+pub mod heap;
+pub mod mmu;
+pub mod timer;

@@ -115,3 +115,16 @@ A follow-up read-only ADB capture (uid 2000, no root, no Fastboot/reboot) resolv
 | Restricted interfaces (uid 2000) | `/sys/firmware/fdt` (`411640` bytes, mode `0400`), `/proc/iomem`, `/proc/cmdline`, `/dev/block/by-name/boot_b` (`0600`) | INACCESSIBLE without root |
 
 This explains the earlier DT contradiction: the handset silicon and Qualcomm SMEM firmware are **verified SDM660** (`soc_id=317`, `Adreno512v1`), while the running `4.4.205-black_caps+` kernel's DTB carries root strings from `sdm636-mtp.dts` paired with `qcom,msm-id=<0x13d 0>` so ABL selected it on SDM660 hardware.
+
+
+## Bare-metal first-boot silicon verification — 2026-12-31 (`platform/nokia-probe`)
+
+Verified directly on physical Nokia 7.2 silicon via non-destructive RAM-only `fastboot boot` of `platform/nokia-probe` (Android boot image v1, `page_size=4096`, `kernel_addr=0x00008000`, `ramdisk_addr=0x01000000`, `second_addr=0x00f00000`, `tags_addr=0x00000100`, `os_version=9.0.0`, `patch=2019-12`, `Image.gz-dtb`):
+
+| Item | Verified live bare-metal observation | Status |
+|---|---|---|
+| Entry exception level & MMU/caches | `CurrentEL=1 (raw=0x4)`, `M=0 C=0 I=0`, `SCTLR_EL1=0x0000000000c00800`, `MAIR_EL1=0x00000000ffbb4400`, `TCR_EL1=0x000000018080351f` | VERIFIED |
+| Boot register & image handoff | `x0=0x83200000` (live FDT), `x1=0`, `x2=0`, `x3=0`; PIE `Image` loaded at `0x8008_0000` (`relocs=54`) | VERIFIED |
+| Boot-core CPU ID & features | `MIDR_EL1=0x51af8014` (`imp=0x51 part=0x801 r10p4`), `PFR0=0x0000000001002222`, `ISAR0=0x0000000000011120`, `ISAR1=0x0` → `neon=1`, `fp16=dotprod=i8mm=sve=0`, `policy_backend=aarch64-neon` | VERIFIED |
+| ABL continuous-splash framebuffer | `0x9d40_0000` (`splash_region@9d400000`, 35 MiB), `1080×2340`, **`Xrgb8888` (32 bpp)**, **tight `stride = 4320` bytes/row** (confirmed via pure RED/GREEN/BLUE/WHITE calibration bars; `stride=4352` produced an exact +8 px/row slant) | VERIFIED |
+| Live ABL FDT memory & reservations | `totalsize=410,052 B`, `RAM[0]=0x8000_0000..0x1_0000_0000` (2048 MiB), `RAM[1]=0x1_0000_0000..0x1_fd8c_0000` (4056 MiB), `/memreserve/ count=0`, `static /reserved-memory=9` (`0x8560_0000..0x9f80_0000`), `shared-dma-pool(reusable)=5` (172 MiB), `other unresolved dynamic=0` | VERIFIED |

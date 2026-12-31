@@ -1,0 +1,422 @@
+//! XPU-safe AArch64 EL1 identity-mapped MMU + I/D-cache setup for physical
+//! Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660).
+//!
+//! Uses a 4 KiB translation granule with 39-bit VA (`T0SZ = 25`, 3-level walk
+//! starting at L1):
+//! - `L1[0..=1]` (`0x0000_0000..0x8000_0000`): unmapped (`0`) — zero MMIO touches.
+//! - `L1[2..=7]` (`0x8000_0000..0x2_0000_0000`, 6 GiB RAM window): L2 tables
+//!   of 2 MiB blocks built strictly from the live FDT RAM banks and static
+//!   reservations:
+//!   - Active continuous-splash framebuffer (`0x9d40_0000..0x9de0_0000`, 10 MiB
+//!     covering all `1080×2340×4` bytes inside verified 35 MiB
+//!     `splash_region@9d400000`): **Normal Non-Cacheable (`Attr2 = 0x44`,
+//!     PXN+UXN)** so `fb-console` writes stream live to MDSS video-mode DMA
+//!     without cache-maintenance lag.
+//!   - Any 2 MiB block overlapping any other static `/reserved-memory` or
+//!     `/memreserve/` region (e.g. TrustZone/Hyp/Modem/ADSP/CDSP/WLAN carveouts
+//!     in `0x8560_0000..0x9f80_0000`): **UNMAPPED (`0`)** to prevent speculative
+//!     CPU prefetches from triggering Qualcomm XPU violations.
+//!   - All remaining whole 2 MiB blocks strictly inside FDT RAM banks (including
+//!     kernel/initrd/FDT in `0x8000_0000..0x8560_0000` and upper Bank 1
+//!     `0x1_0000_0000..0x1_fd80_0000`): **Normal Write-Back Read/Write-Allocate
+//!     Inner-Shareable (`Attr1 = 0xFF`)**.
+
+use arm64_boot_contract::{PhysicalRange, Reservation};
+
+pub const GIB: u64 = 1024 * 1024 * 1024;
+pub const TWO_MIB: u64 = 2 * 1024 * 1024;
+pub const L1_START_INDEX: usize = 2; // 0x8000_0000
+pub const L2_TABLE_COUNT: usize = 6; // 0x8000_0000 .. 0x2_0000_0000 (6 GiB)
+pub const RAM_WINDOW_BASE: u64 = (L1_START_INDEX as u64) * GIB;
+pub const RAM_WINDOW_END: u64 = RAM_WINDOW_BASE + (L2_TABLE_COUNT as u64) * GIB;
+
+/// Verified Nokia 7.2 continuous-splash framebuffer base (`splash_region@9d400000`).
+pub const NOKIA_FB_BASE: u64 = 0x9d40_0000;
+/// 2 MiB-aligned mapping size covering all `1080 * 2340 * 4 = 10,108,800` bytes
+/// inside the verified 35 MiB `splash_region@9d400000`.
+pub const NOKIA_FB_MAP_SIZE: u64 = 5 * TWO_MIB;
+
+/// `Attr0 = 0x00` (Device-nGnRnE),
+/// `Attr1 = 0xFF` (Normal Inner/Outer WB RW-Alloc),
+/// `Attr2 = 0x44` (Normal Inner/Outer Non-Cacheable — continuous splash FB).
+pub const MAIR_EL1_VALUE: u64 = 0x0000_0000_0044_FF00;
+
+/// `SCTLR_EL1` bits: `M` (MMU), `C` (D-cache), `I` (I-cache).
+pub const SCTLR_M: u64 = 1 << 0;
+pub const SCTLR_C: u64 = 1 << 2;
+pub const SCTLR_I: u64 = 1 << 12;
+pub const SCTLR_MCI_MASK: u64 = SCTLR_M | SCTLR_C | SCTLR_I;
+
+const DESC_BLOCK: u64 = 0b01;
+const DESC_TABLE: u64 = 0b11;
+const ATTR_IDX_NORMAL_WB: u64 = 1 << 2;
+const ATTR_IDX_NORMAL_NC: u64 = 2 << 2;
+const SH_INNER: u64 = 0b11 << 8;
+const ACCESS_FLAG: u64 = 1 << 10;
+const PXN: u64 = 1 << 53;
+const UXN: u64 = 1 << 54;
+
+/// Build `TCR_EL1` for 4 KiB granule, 39-bit TTBR0 VA (`T0SZ = 25`), TTBR1
+/// disabled (`EPD1 = 1`), WB-WA inner-shareable walks, and hardware `IPS`.
+pub const fn build_tcr_el1(parange: u64) -> u64 {
+    let ips = if parange > 5 { 5 } else { parange };
+    let t0sz = 25u64;
+    let irgn0_wb_wa = 0b01u64 << 8;
+    let orgn0_wb_wa = 0b01u64 << 10;
+    let sh0_inner = 0b11u64 << 12;
+    let tg0_4k = 0b00u64 << 14;
+    let epd1_disable = 1u64 << 23;
+    t0sz | irgn0_wb_wa | orgn0_wb_wa | sh0_inner | tg0_4k | epd1_disable | (ips << 32)
+}
+
+pub const fn normal_wb_l2_block(base: u64) -> u64 {
+    (base & 0x0000_FFFF_FFE0_0000) | DESC_BLOCK | ATTR_IDX_NORMAL_WB | SH_INNER | ACCESS_FLAG | UXN
+}
+
+pub const fn normal_nc_l2_block(base: u64) -> u64 {
+    (base & 0x0000_FFFF_FFE0_0000)
+        | DESC_BLOCK
+        | ATTR_IDX_NORMAL_NC
+        | SH_INNER
+        | ACCESS_FLAG
+        | PXN
+        | UXN
+}
+
+pub const fn table_descriptor(next_table_phys: u64) -> u64 {
+    (next_table_phys & 0x0000_FFFF_FFFF_F000) | DESC_TABLE
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MmuError {
+    UnsupportedExceptionLevel(u64),
+    MmuOrCacheAlreadyEnabled(u64),
+    MisalignedPageTable,
+    InvalidFramebufferRange,
+    RamOutsideMappedWindow,
+    NoMappedRamBlocks,
+    FramebufferNotMapped,
+    EnableVerificationFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MmuStats {
+    pub ram_wb_2m_blocks: usize,
+    pub fb_nc_2m_blocks: usize,
+    pub skipped_reserved_2m_blocks: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MmuReport {
+    pub el: u64,
+    pub mair_el1: u64,
+    pub tcr_el1: u64,
+    pub sctlr_el1: u64,
+    pub stats: MmuStats,
+}
+
+#[repr(C, align(4096))]
+pub struct IdentityPageTables {
+    pub l1: [u64; 512],
+    pub l2_ram: [[u64; 512]; L2_TABLE_COUNT],
+}
+
+impl Default for IdentityPageTables {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IdentityPageTables {
+    pub const fn new() -> Self {
+        Self {
+            l1: [0; 512],
+            l2_ram: [[0; 512]; L2_TABLE_COUNT],
+        }
+    }
+
+    /// Populate identity-mapped L1/L2 descriptors covering safe FDT RAM banks
+    /// as Normal WB-WA, `fb_range` as Normal Non-Cacheable, and leaving every
+    /// other static reserved-memory / memreserve block unmapped (`0`).
+    pub fn populate(
+        &mut self,
+        ram: &[PhysicalRange],
+        reservations: &[Reservation],
+        fb_range: PhysicalRange,
+    ) -> Result<MmuStats, MmuError> {
+        let l1_addr = self.l1.as_ptr() as u64;
+        if l1_addr & 0xfff != 0 {
+            return Err(MmuError::MisalignedPageTable);
+        }
+        let fb_end = fb_range
+            .end()
+            .map_err(|_| MmuError::InvalidFramebufferRange)?;
+        if fb_range.base < RAM_WINDOW_BASE
+            || fb_end > RAM_WINDOW_END
+            || !fb_range.base.is_multiple_of(TWO_MIB)
+            || !fb_range.size.is_multiple_of(TWO_MIB)
+        {
+            return Err(MmuError::InvalidFramebufferRange);
+        }
+
+        self.l1.fill(0);
+        for table in &mut self.l2_ram {
+            table.fill(0);
+        }
+
+        let mut table_used = [false; L2_TABLE_COUNT];
+        let mut ram_wb_2m_blocks = 0usize;
+        let mut fb_nc_2m_blocks = 0usize;
+        let mut skipped_reserved_2m_blocks = 0usize;
+
+        for bank in ram {
+            let bank_end = bank.end().map_err(|_| MmuError::RamOutsideMappedWindow)?;
+            if bank.base < RAM_WINDOW_BASE || bank_end > RAM_WINDOW_END {
+                return Err(MmuError::RamOutsideMappedWindow);
+            }
+            // Only map whole 2 MiB blocks strictly contained inside `bank`.
+            let first_block = align_up_u64(bank.base, TWO_MIB);
+            let last_block_end = bank_end & !(TWO_MIB - 1);
+            let mut block = first_block;
+            while block < last_block_end {
+                let block_end = block + TWO_MIB;
+                let offset = block - RAM_WINDOW_BASE;
+                let l2_idx = (offset / GIB) as usize;
+                let entry_idx = ((offset % GIB) / TWO_MIB) as usize;
+
+                let in_fb = block >= fb_range.base && block_end <= fb_end;
+                if in_fb {
+                    self.l2_ram[l2_idx][entry_idx] = normal_nc_l2_block(block);
+                    table_used[l2_idx] = true;
+                    fb_nc_2m_blocks += 1;
+                } else if overlaps_any_reservation(block, block_end, reservations) {
+                    // Leave unmapped (`0`) to prevent speculative fetches into
+                    // Qualcomm TrustZone/Hyp/Modem XPU carveouts.
+                    skipped_reserved_2m_blocks += 1;
+                } else {
+                    self.l2_ram[l2_idx][entry_idx] = normal_wb_l2_block(block);
+                    table_used[l2_idx] = true;
+                    ram_wb_2m_blocks += 1;
+                }
+
+                block = block_end;
+            }
+        }
+
+        if ram_wb_2m_blocks == 0 {
+            return Err(MmuError::NoMappedRamBlocks);
+        }
+        let expected_fb_blocks = (fb_range.size / TWO_MIB) as usize;
+        if fb_nc_2m_blocks != expected_fb_blocks {
+            return Err(MmuError::FramebufferNotMapped);
+        }
+
+        for (i, used) in table_used.into_iter().enumerate() {
+            if used {
+                let l2_phys = self.l2_ram[i].as_ptr() as u64;
+                if l2_phys & 0xfff != 0 {
+                    return Err(MmuError::MisalignedPageTable);
+                }
+                self.l1[L1_START_INDEX + i] = table_descriptor(l2_phys);
+            }
+        }
+
+        Ok(MmuStats {
+            ram_wb_2m_blocks,
+            fb_nc_2m_blocks,
+            skipped_reserved_2m_blocks,
+        })
+    }
+}
+
+fn align_up_u64(value: u64, align: u64) -> u64 {
+    let mask = align - 1;
+    value.saturating_add(mask) & !mask
+}
+
+fn overlaps_any_reservation(
+    block_start: u64,
+    block_end: u64,
+    reservations: &[Reservation],
+) -> bool {
+    for res in reservations {
+        if let Some(range) = res.range {
+            if let Ok(res_end) = range.end() {
+                if block_start < res_end && range.base < block_end {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_arch = "aarch64")]
+static mut PAGE_TABLES: IdentityPageTables = IdentityPageTables::new();
+
+/// Enable the EL1 MMU, I-cache, and D-cache using an identity map built from
+/// the live FDT RAM banks and static reservations.
+///
+/// # Safety
+/// Must be called once during single-core EL1 bring-up while `M == 0, C == 0, I == 0`,
+/// with the running image, stack, FDT, and initrd located inside non-reserved
+/// 2 MiB blocks of `ram`, and `fb_range` located inside verified splash RAM.
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn enable_el1_mmu_and_caches(
+    ram: &[PhysicalRange],
+    reservations: &[Reservation],
+    fb_range: PhysicalRange,
+) -> Result<MmuReport, MmuError> {
+    use core::arch::asm;
+    use core::ptr::addr_of_mut;
+
+    let current_el: u64;
+    // SAFETY: Reading `CurrentEL` is side-effect-free at EL1.
+    unsafe {
+        asm!("mrs {}, CurrentEL", out(reg) current_el, options(nomem, nostack, preserves_flags));
+    }
+    let el = (current_el >> 2) & 0x3;
+    if el != 1 {
+        return Err(MmuError::UnsupportedExceptionLevel(el));
+    }
+
+    let sctlr_before: u64;
+    // SAFETY: Verified `CurrentEL == 1` above.
+    unsafe {
+        asm!("mrs {}, sctlr_el1", out(reg) sctlr_before, options(nomem, nostack, preserves_flags));
+    }
+    if (sctlr_before & SCTLR_MCI_MASK) != 0 {
+        return Err(MmuError::MmuOrCacheAlreadyEnabled(sctlr_before));
+    }
+
+    let mmfr0: u64;
+    // SAFETY: `ID_AA64MMFR0_EL1` is readable at EL1.
+    unsafe {
+        asm!("mrs {}, id_aa64mmfr0_el1", out(reg) mmfr0, options(nomem, nostack, preserves_flags));
+    }
+    let parange = mmfr0 & 0xf;
+    let tcr = build_tcr_el1(parange);
+
+    // SAFETY: Single-core bring-up before MMU activation; exclusive access to static table.
+    let tables = unsafe { &mut *addr_of_mut!(PAGE_TABLES) };
+    let stats = tables.populate(ram, reservations, fb_range)?;
+    let ttbr0 = tables.l1.as_ptr() as u64;
+
+    // SAFETY: `ttbr0` points to our 4 KiB-aligned identity page tables covering
+    // the executing code, stack, FDT, initrd, upper Bank 1 heap, and Normal-NC
+    // continuous-splash framebuffer while excluding Qualcomm static carveouts.
+    unsafe {
+        asm!(
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {ttbr0}",
+            "dsb ish",
+            "isb",
+            "tlbi vmalle1",
+            "ic iallu",
+            "dsb ish",
+            "isb",
+            mair = in(reg) MAIR_EL1_VALUE,
+            tcr = in(reg) tcr,
+            ttbr0 = in(reg) ttbr0,
+            options(nostack),
+        );
+
+        let sctlr_new = sctlr_before | SCTLR_MCI_MASK;
+        asm!(
+            "msr sctlr_el1, {sctlr}",
+            "dsb ish",
+            "isb",
+            sctlr = in(reg) sctlr_new,
+            options(nostack),
+        );
+    }
+
+    let sctlr_after: u64;
+    // SAFETY: Read-back verification of `SCTLR_EL1`.
+    unsafe {
+        asm!("mrs {}, sctlr_el1", out(reg) sctlr_after, options(nomem, nostack, preserves_flags));
+    }
+    if (sctlr_after & SCTLR_MCI_MASK) != SCTLR_MCI_MASK {
+        return Err(MmuError::EnableVerificationFailed);
+    }
+
+    Ok(MmuReport {
+        el,
+        mair_el1: MAIR_EL1_VALUE,
+        tcr_el1: tcr,
+        sctlr_el1: sctlr_after,
+        stats,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arm64_boot_contract::ReservationKind;
+    extern crate std;
+    use std::boxed::Box;
+
+    #[test]
+    fn maps_safe_ram_and_nc_splash_while_leaving_xpu_carveouts_unmapped() {
+        let mut tables = Box::new(IdentityPageTables::new());
+        let ram = [
+            PhysicalRange::new(0x8000_0000, 0x8000_0000),
+            PhysicalRange::new(0x1_0000_0000, 0xfd8c_0000),
+        ];
+        // Verified Nokia 7.2 static reserved span (TZ/Hyp/Modem/ADSP/CDSP + splash + dfps).
+        let reservations = [
+            Reservation::resolved(
+                ReservationKind::FdtReservedMemory,
+                PhysicalRange::new(0x8560_0000, 0x17e0_0000), // 0x8560_0000..0x9d40_0000
+            ),
+            Reservation::resolved(
+                ReservationKind::FdtReservedMemory,
+                PhysicalRange::new(0x9d40_0000, 0x0230_0000), // splash_region
+            ),
+            Reservation::resolved(
+                ReservationKind::FdtReservedMemory,
+                PhysicalRange::new(0x9f7f_f000, 0x1000), // dfps
+            ),
+        ];
+        let fb = PhysicalRange::new(NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE);
+        let stats = tables.populate(&ram, &reservations, fb).unwrap();
+
+        assert_eq!(stats.fb_nc_2m_blocks, 5);
+        // L1[0..=1] (< 0x8000_0000) must remain completely unmapped.
+        assert_eq!(tables.l1[0], 0);
+        assert_eq!(tables.l1[1], 0);
+        // L1[2..=7] must all be valid table descriptors.
+        for idx in 2..=7 {
+            assert_eq!(tables.l1[idx] & 0b11, DESC_TABLE);
+        }
+        // Kernel/FDT block at 0x8000_0000 (L2[0][0]) -> Normal WB.
+        assert_eq!(tables.l2_ram[0][0], normal_wb_l2_block(0x8000_0000));
+        // TrustZone/WLAN block at 0x8560_0000 (offset 0x560_0000 = index 43) -> UNMAPPED!
+        assert_eq!(tables.l2_ram[0][43], 0);
+        // Modem block at 0x8ac0_0000 (index 86) -> UNMAPPED!
+        assert_eq!(tables.l2_ram[0][86], 0);
+        // Active framebuffer 0x9d40_0000..0x9de0_0000 (indices 234..=238) -> Normal NC!
+        for i in 0..5 {
+            assert_eq!(
+                tables.l2_ram[0][234 + i],
+                normal_nc_l2_block(NOKIA_FB_BASE + (i as u64) * TWO_MIB)
+            );
+        }
+        // Unused splash tail 0x9de0_0000 (index 239) -> UNMAPPED!
+        assert_eq!(tables.l2_ram[0][239], 0);
+        // Bank 1 start 0x1_0000_0000 (L2[2][0]) -> Normal WB!
+        assert_eq!(tables.l2_ram[2][0], normal_wb_l2_block(0x1_0000_0000));
+        // Bank 1 unmapped tail >= 0x1_fd80_0000 (L2[5][508..512]) -> UNMAPPED!
+        assert_eq!(tables.l2_ram[5][508], 0);
+    }
+
+    #[test]
+    fn tcr_encodes_39bit_va_and_caps_ips() {
+        let tcr = build_tcr_el1(2);
+        assert_eq!(tcr & 0x3f, 25);
+        assert_eq!((tcr >> 23) & 1, 1);
+        assert_eq!((tcr >> 32) & 0x7, 2);
+        assert_eq!((build_tcr_el1(9) >> 32) & 0x7, 5);
+    }
+}
