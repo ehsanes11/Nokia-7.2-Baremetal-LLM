@@ -329,4 +329,45 @@ Other UART nodes `c16f000`, `c170000`, and `c1b0000` report `status=disabled`; `
 
 ### Validation limits
 
-Cell widths and byte order above were checked from the readable exported properties, the GIC node's declared widths, and the follow-up Phase 0.3 live resolution of phandle `0xe1` to `/soc/pinctrl@03000000`. The final `<0x11 0>` specifier interpretation remains conditional on absent parent `#address-cells`, and physical SDM636 vs. SDM660 identity remains unresolved. The self-referential `interrupt-parent` on the UART is interpreted through its `interrupt-map`, not treated as a GIC parent directly. `dtc` is not installed on the host, and the root-only full FDT was not read. No Device Tree settings or hardware state were changed.
+Cell widths and byte order above were checked from the readable exported properties, the GIC node's declared widths, and the follow-up Phase 0.3 live resolution of phandle `0xe1` to `/soc/pinctrl@03000000`. The final `<0x11 0>` specifier interpretation remains conditional on absent parent `#address-cells`. The self-referential `interrupt-parent` on the UART is interpreted through its `interrupt-map`, not treated as a GIC parent directly. `dtc` is not installed on the host, and the root-only full FDT was not read. No Device Tree settings or hardware state were changed.
+
+
+## Complete `/reserved-memory` inventory and continuous-splash linkage — captured 2026-12-31
+
+A read-only recursive capture (uid 2000) enumerated all 14 children of `/proc/device-tree/reserved-memory` (`#address-cells=<2>`, `#size-cells=<2>`) and verified the primary display's splash-memory link:
+
+### Static `/reserved-memory` nodes (9 nodes, all inside `0x8560_0000..0x9f80_0000`)
+
+| Node | Base | Size | Flags / compatible |
+|---|---:|---:|---|
+| `wlan_msa_guard@85600000` | `0x8560_0000` | `0x0010_0000` (1 MiB) | `removed-dma-pool`, `no-map` |
+| `wlan_msa_mem@85700000` | `0x8570_0000` | `0x0010_0000` (1 MiB) | `removed-dma-pool`, `no-map` |
+| `removed_regions@85800000` | `0x8580_0000` | `0x0370_0000` (55 MiB) | `removed-dma-pool`, `no-map` |
+| `modem_fw_region@8ac00000` | `0x8ac0_0000` | `0x07e0_0000` (126 MiB) | `removed-dma-pool`, `no-map` |
+| `adsp_fw_region@92a00000` | `0x92a0_0000` | `0x01e0_0000` (30 MiB) | `removed-dma-pool`, `no-map` |
+| `pil_mba_region@94800000` | `0x9480_0000` | `0x0020_0000` (2 MiB) | `removed-dma-pool`, `no-map` |
+| `cdsp_fw_region@94a00000` | `0x94a0_0000` | `0x0060_0000` (6 MiB) | `removed-dma-pool`, `no-map` |
+| `splash_region@9d400000` | `0x9d40_0000` | `0x0230_0000` (35 MiB) | `phandle=0x0268` |
+| `dfps_data_mem@0x9f7ff000` | `0x9f7f_f000` | `0x0000_1000` (4 KiB) | — |
+
+### Dynamic `/reserved-memory` nodes (5 nodes, all Linux `shared-dma-pool` + `reusable`, `< 4 GiB`)
+
+| Node | Size | Alignment | `alloc-ranges` | Flags / compatible |
+|---|---:|---:|---|---|
+| `adsp_region` | `0x0080_0000` (8 MiB) | `0x0040_0000` (4 MiB) | `[0x0, 0xffff_ffff]` | `shared-dma-pool`, `reusable` |
+| `linux,cma` | `0x02c0_0000` (44 MiB) | `0x0040_0000` (4 MiB) | `[0x0, 0xffff_ffff]` | `shared-dma-pool`, `reusable`, `linux,cma-default` |
+| `qseecom_region` | `0x0140_0000` (20 MiB) | `0x0040_0000` (4 MiB) | `[0x0, 0xffff_ffff]` | `shared-dma-pool`, `reusable` |
+| `secure_region` | `0x05c0_0000` (92 MiB) | `0x0040_0000` (4 MiB) | `[0x0, 0xffff_ffff]` | `shared-dma-pool`, `reusable` |
+| `venus_fw_region` | `0x0080_0000` (8 MiB) | `0x0040_0000` (4 MiB) | `[0x8000_0000, 0xa000_0000)` | `shared-dma-pool`, `reusable` |
+
+Upper RAM bank `0x1_0000_0000..0x1_fd8c_0000` (~3.96 GiB) has zero `/reserved-memory` entries in the exported DT. Because `/sys/firmware/fdt` (mode `0400`) and `/proc/iomem` remain inaccessible to uid 2000, any bootloader-injected FDT `/memreserve/` entries remain **UNKNOWN** until parsed from the live `x0` FDT at boot time.
+
+### Continuous-splash framebuffer linkage
+
+- `/soc/qcom,mdss_mdp@c900000` (`compatible=qcom,mdss_mdp`, `status=ok`, `reg=<0x0c900000 0x90000 0x0c9b0000 0x1040>`).
+- `/soc/qcom,mdss_mdp@c900000/qcom,mdss_fb_primary/qcom,cont-splash-memory/linux,contiguous-region` = phandle `0x0268`, resolving directly to `/reserved-memory/splash_region@9d400000` (`0x9d40_0000`, 35 MiB).
+- Active panel in `chosen/bootargs` and `/sys/class/graphics/fb0`: `tianma ft8719 fhdplus video mode dsi panel` (`1080×2340`, 60 Hz, MIPI DSI video mode). ABL-stage splash pixel format and stride before Linux `mdss_fb` initialization remain **UNKNOWN**.
+
+### SoC identity reconciliation
+
+Live `/sys/devices/soc0` (`soc_id=317`, `machine=SDM660`, SMEM `Sdm660LA`/ADSP/CDSP/MPSS) and `/sys/class/kgsl/kgsl-3d0/gpu_model=Adreno512v1` verify the physical SoC is **SDM660**. The live DT root strings (`qcom,sdm636-mtp`) are a DTB labeling artifact in the running kernel paired with `qcom,msm-id=<0x13d 0>` (`317`) so ABL matched it on SDM660 silicon.

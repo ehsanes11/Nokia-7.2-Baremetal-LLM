@@ -26,7 +26,10 @@ pub use orchestration::{
 use arm64_boot_contract::{
     derive_free_regions, BootObjects, PhysicalRange, Reservation, ValidationError,
 };
-use fdt_memory_map::{parse_memory_description, FdtMemoryError, MAX_RESERVATIONS};
+use fdt_memory_map::{
+    parse_memory_description_with_policy, DynamicReservationPolicy, FdtMemoryError,
+    MAX_RESERVATIONS,
+};
 
 pub const MAX_PLATFORM_RESERVATIONS: usize = 32;
 pub const MAX_TOTAL_RESERVATIONS: usize = MAX_RESERVATIONS + MAX_PLATFORM_RESERVATIONS;
@@ -64,10 +67,24 @@ impl<const N: usize> MemoryPlan<N> {
         objects: BootObjects,
         platform_reservations: &[Reservation],
     ) -> Result<Self, PlanError> {
+        Self::from_fdt_with_policy(
+            fdt,
+            objects,
+            platform_reservations,
+            DynamicReservationPolicy::FailClosed,
+        )
+    }
+
+    pub fn from_fdt_with_policy(
+        fdt: &[u8],
+        objects: BootObjects,
+        platform_reservations: &[Reservation],
+        policy: DynamicReservationPolicy,
+    ) -> Result<Self, PlanError> {
         if platform_reservations.len() > MAX_PLATFORM_RESERVATIONS {
             return Err(PlanError::TooManyPlatformReservations);
         }
-        let description = parse_memory_description(fdt)?;
+        let description = parse_memory_description_with_policy(fdt, policy)?;
         let fdt_reservations = description.reservations();
         let total = fdt_reservations
             .len()

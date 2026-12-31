@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/arm64-boot-contract",
     "crates/arm64-feature-policy",
+    "crates/fb-console",
     "crates/fdt-memory-map",
     "crates/portable-runtime",
     "qemu/kernel",

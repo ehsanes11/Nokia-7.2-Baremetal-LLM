@@ -6,10 +6,11 @@
 |---|---|---|
 | Product | Nokia 7.2 | User-reported handset; exact SKU unknown |
 | Device codename | `DDV_sprout` | Listed by the TeamWin Nokia 7.2 device tree; verify on handset |
-| SoC | Qualcomm Snapdragon 660 (SDM660) | Project target; current Android `ro.board.platform=sdm660` conflicts with live DT root compatible `qcom,sdm636-mtp`; actual board/DT identity unresolved |
-| CPU architecture | ARM64 | Expected from SoC; verify |
-| GPU | Qualcomm Adreno 509 | Listed by the TeamWin Nokia 7.2 device tree; verify on handset |
-| RAM | 4 GB listed by TeamWin device tree; handset variant still unverified | Current Linux `MemTotal` is 5,872,668 kB and DT declares two larger ranges; actual physical SKU remains unverified |
+| SoC | Qualcomm Snapdragon 660 (SDM660) | **VERIFIED physical silicon** via `/sys/devices/soc0` (`soc_id=317`, `machine=SDM660`, `raw_id=140`, `revision=1.0`, `foundry_id=3`) and SMEM firmware (`Sdm660LA`, `SDM660_GEN_PACK`, `660.adsp`, `660.cdsp`). Live DT root `qcom,sdm636-mtp` is a running-kernel DTB string artifact carrying `qcom,msm-id=<0x13d 0>` (`317`). |
+| CPU architecture | ARM64 (8 cores: 4× `0x51/0x801` @ 1.843 GHz + 4× `0x51/0x800` @ 2.208 GHz) | **VERIFIED** via `/proc/cpuinfo` (`Features: fp asimd evtstrm aes pmull sha1 sha2 crc32`; NEON present, no DotProd/FP16) |
+| GPU | Qualcomm Adreno 512 (`Adreno512v1`, max 647 MHz) | **VERIFIED** via `/sys/class/kgsl/kgsl-3d0/gpu_model` and `max_gpuclk` (corrects earlier TeamWin listing of Adreno 509, which belongs to SDM636) |
+| Display panel | Tianma FT8719 FHD+ MIPI DSI video-mode panel (`1080×2340`, 60 Hz) | **VERIFIED** via `/sys/class/graphics/fb0/*` (`32 bpp`, `stride=4352`, `virtual_size=1080,4680`) and `chosen/bootargs` (`panelhwid=101`) |
+| RAM | 6 GiB class (`0x8000_0000..0x1_fd8c_0000` declared in DT; Linux `MemTotal` 5,872,668 kB) | **VERIFIED** DT declaration and Linux `MemTotal`; retail SKU label inferred (`androidboot.skuid=600WW`) |
 | Android build | Unknown | Collect build fingerprint |
 | Bootloader state | User reports unlocked | Must verify with Fastboot |
 | Storage/partition layout | Unknown | Do not write or modify |
@@ -97,4 +98,20 @@ This capture was made from Ubuntu host `tala` using ADB in the host execution co
 | Boot slot / verified boot | `ro.boot.slot_suffix=_b`, `ro.boot.verifiedbootstate=orange`, `ro.boot.flash.locked=0` | VERIFIED as Android boot properties; current Fastboot verification was not performed |
 | Device Tree access | `/proc/device-tree` points to `/sys/firmware/devicetree/base`, which is readable. `/sys/firmware/fdt` is mode `0400` and inaccessible to the shell uid | VERIFIED |
 
-The Android system release and fingerprint conflict is unresolved. The root Device Tree's SDM636 identity also conflicts with Android's `sdm660` board property and earlier repository captures that described an SDM660 live root. Do not choose one value as authoritative or derive a bare-metal SoC target from this mixed identity evidence. The memory report is Linux-usable RAM, not a reliable marketing-capacity/SKU identifier.
+The Android system release and fingerprint conflict remains unresolved.
+
+## Read-only silicon, GPU, and display capture — 2026-12-31
+
+A follow-up read-only ADB capture (uid 2000, no root, no Fastboot/reboot) resolved the physical SoC identity and documented the active display pipeline:
+
+| Item | Verified observation | Status |
+|---|---|---|
+| SoC identity (`/sys/devices/soc0`) | `soc_id=317` (`0x13d`), `machine=SDM660`, `raw_id=140`, `revision=1.0`, `foundry_id=3`, `hw_platform=MTP`, `vendor=Qualcomm` | VERIFIED physical SDM660 |
+| SMEM firmware images (`/sys/devices/soc0/images`) | XBL `BOOT.XF.1.4-00287-S660LZB-1` (`Sdm660LA`), MPSS `SDM660_GEN_PACK`, ADSP `660.adsp.prodQ`, CDSP `660.cdsp.prodQ` | VERIFIED |
+| GPU (`/sys/class/kgsl/kgsl-3d0`) | `gpu_model=Adreno512v1`, `max_gpuclk=647000000` (647 MHz; available: 647/588/465/370/266/160 MHz) | VERIFIED (rules out SDM636 Adreno 509) |
+| CPU features (`/proc/cpuinfo`) | `Hardware: Qualcomm Technologies, Inc SDM660`; 4× `0x51/0x801` + 4× `0x51/0x800`; `Features: fp asimd evtstrm aes pmull sha1 sha2 crc32` | VERIFIED (NEON yes; no DotProd/FP16) |
+| Primary display (`/sys/class/graphics/fb0`) | `tianma ft8719 fhdplus video mode dsi panel` (`mipi dsi video panel`), `U:1080x2340p-60`, `bits_per_pixel=32`, `stride=4352`, `virtual_size=1080,4680`, `panelhwid=101` | VERIFIED (ABL-stage format/stride still unverified) |
+| Pstore / ramoops | `# CONFIG_PSTORE is not set` in `/proc/config.gz`; `/sys/fs/pstore/` absent | VERIFIED unavailable |
+| Restricted interfaces (uid 2000) | `/sys/firmware/fdt` (`411640` bytes, mode `0400`), `/proc/iomem`, `/proc/cmdline`, `/dev/block/by-name/boot_b` (`0600`) | INACCESSIBLE without root |
+
+This explains the earlier DT contradiction: the handset silicon and Qualcomm SMEM firmware are **verified SDM660** (`soc_id=317`, `Adreno512v1`), while the running `4.4.205-black_caps+` kernel's DTB carries root strings from `sdm636-mtp.dts` paired with `qcom,msm-id=<0x13d 0>` so ABL selected it on SDM660 hardware.

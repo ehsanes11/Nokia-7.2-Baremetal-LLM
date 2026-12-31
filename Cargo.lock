@@ -66,6 +66,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fb-console"
+version = "0.1.0"
+
+[[package]]
 name = "fdt-memory-map"
 version = "0.1.0"
 dependencies = [

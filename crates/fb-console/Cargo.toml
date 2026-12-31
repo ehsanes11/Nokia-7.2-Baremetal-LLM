@@ -1,0 +1,10 @@
+[package]
+name = "fb-console"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+license = "MIT"
+description = "Safe no_std linear framebuffer text console with 8x16 bitmap font and scrolling"
+
+[lib]
+path = "src/lib.rs"

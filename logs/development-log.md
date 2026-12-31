@@ -216,3 +216,17 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
   - `stories15M-q4_0.gguf` (`-m 256M`, `mapped_2m_blocks=128`): 24/24 tokens, bit-exact `0.000000e0` prefill/decode diff, NEON `15.00 tok/s` vs. Scalar `6.17 tok/s`, peak live `8,835,999 B` → `1,294,495 B`.
   - `SmolLM2-135M-Instruct-Q4_0.gguf` (`-m 512M`, `mapped_2m_blocks=256`, FDT-scaled `154,664,960 B` heap): 16/16 tokens (`"Once upon a time, I was a young man, a young man with a passion for the outdoors"`), `prefill_max_diff=4.950595e-1`, `decode_max_diff=8.382468e-1`, NEON `1.77 tok/s` (`2.44 tok/s` prefill) vs. Scalar `0.76 tok/s`, peak live `13,228,011 B` (`14,716,640 B` block) → `3,179,467 B`.
 - `bash scripts/validate-portable-crates.sh`: re-verified offline pass (exit 0). No Nokia device interaction occurred.
+
+## 2026-12-31 — read-only Nokia 7.2 hardware-gate recon, `fb-console`, and FDT dynamic-pool policy
+
+### Investigated (read-only ADB uid 2000; no root, reboot, or device writes; raw captures kept in gitignored `tmp/nokia-recon/`)
+
+- Verified physical SoC identity as **Qualcomm SDM660**: `/sys/devices/soc0` reports `soc_id=317` (`0x13d`), `machine=SDM660`, `raw_id=140`, `revision=1.0`, `foundry_id=3`, and SMEM firmware `BOOT.XF.1.4-00287-S660LZB-1` (`Sdm660LA`), `SDM660_GEN_PACK`, `660.adsp.prodQ`, `660.cdsp.prodQ`. `/sys/class/kgsl/kgsl-3d0/gpu_model` reports `Adreno512v1` (max 647 MHz), ruling out SDM636's Adreno 509. Live DT root `qcom,sdm636-mtp` is a running-kernel DTB string artifact paired with `qcom,msm-id=<0x13d 0>`.
+- Inventoried all 14 `/proc/device-tree/reserved-memory` children: 9 static `reg` regions inside `0x8560_0000..0x9f80_0000` plus 5 dynamic Linux `shared-dma-pool` + `reusable` pools all constrained `< 0x1_0000_0000`. Upper RAM bank `0x1_0000_0000..0x1_fd8c_0000` (~3.96 GiB) has zero `/reserved-memory` nodes in the exported DT. `/sys/firmware/fdt` (`0400`), `/proc/iomem`, `/proc/cmdline`, and `/dev/block/by-name/boot_b` (`0600`) remain inaccessible at uid 2000.
+- Verified continuous-splash framebuffer path: `/soc/qcom,mdss_mdp@c900000/qcom,mdss_fb_primary/qcom,cont-splash-memory/linux,contiguous-region` resolves to phandle `0x0268` = `splash_region@9d400000` (`0x9d40_0000`, 35 MiB), driving MIPI DSI video-mode panel `tianma ft8719 fhdplus video mode dsi panel` (`1080×2340`, 60 Hz; Linux `fb0` reports 32 bpp / stride 4352; ABL-stage format/stride still unverified). `# CONFIG_PSTORE is not set` in `/proc/config.gz`.
+
+### Implemented
+
+- Updated `docs/hardware.md`, `docs/device-tree.md`, and `docs/PROJECT_STATUS.md` with verified read-only facts and updated the hardware-gate checklist.
+- Added `#![no_std]` / `#![forbid(unsafe_code)]` crate `crates/fb-console` with built-in 8×16 ASCII bitmap font, integer scaling, scrolling, padded-stride preservation, and `Rgb888`/`Bgr888`/`Xrgb8888`/`Xbgr8888`/`Bgrx8888` pixel encoding + unit tests.
+- Added `DynamicReservationPolicy` (`FailClosed` default vs. `IgnoreReusableSharedDmaPool`) and `DynamicPoolInfo` to `crates/fdt-memory-map` (and `MemoryPlan::from_fdt_with_policy` in `crates/portable-runtime`) so Linux `shared-dma-pool` + `reusable` pools can be inspected/excluded by explicit policy while all non-reusable or `no-map` dynamic pools still fail closed.

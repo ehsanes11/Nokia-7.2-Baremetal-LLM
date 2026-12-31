@@ -24,6 +24,32 @@ const FDT_END: u32 = 9;
 const MAX_DEPTH: usize = 24;
 pub const MAX_RAM_REGIONS: usize = 16;
 pub const MAX_RESERVATIONS: usize = 64;
+pub const MAX_DYNAMIC_POOLS: usize = 32;
+
+/// Controls how dynamic `/reserved-memory` children (nodes with `size` and no
+/// static `reg`) are handled during parsing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DynamicReservationPolicy {
+    /// Default fail-closed mode: every dynamic `/reserved-memory` child emits
+    /// `Reservation::unresolved`, causing `derive_free_regions` to reject the
+    /// FDT until resolved.
+    #[default]
+    FailClosed,
+    /// Record Linux `shared-dma-pool` + `reusable` (non-`no-map`) dynamic pools
+    /// in [`MemoryDescription::reusable_dynamic_pools`] without emitting an
+    /// unresolved reservation. Any dynamic child lacking `shared-dma-pool`,
+    /// lacking `reusable`, or marked `no-map` still fails closed.
+    IgnoreReusableSharedDmaPool,
+}
+
+/// Inspectable metadata for a skipped Linux `shared-dma-pool` + `reusable`
+/// dynamic `/reserved-memory` node.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DynamicPoolInfo {
+    pub size: u64,
+    pub alignment: Option<u64>,
+    pub alloc_range: Option<PhysicalRange>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FdtMemoryError {
@@ -41,6 +67,7 @@ pub enum FdtMemoryError {
     TooDeep,
     TooManyRamRegions,
     TooManyReservations,
+    TooManyDynamicPools,
     NoRamRegions,
     RamNotSortedOrOverlapping,
 }
@@ -51,6 +78,8 @@ pub struct MemoryDescription {
     ram_count: usize,
     reservations: [Reservation; MAX_RESERVATIONS],
     reservation_count: usize,
+    reusable_dynamic_pools: [DynamicPoolInfo; MAX_DYNAMIC_POOLS],
+    reusable_dynamic_pool_count: usize,
     initrd: Option<PhysicalRange>,
 }
 
@@ -62,6 +91,12 @@ impl MemoryDescription {
             reservations: [Reservation::unresolved(ReservationKind::UnidentifiedOwner);
                 MAX_RESERVATIONS],
             reservation_count: 0,
+            reusable_dynamic_pools: [DynamicPoolInfo {
+                size: 0,
+                alignment: None,
+                alloc_range: None,
+            }; MAX_DYNAMIC_POOLS],
+            reusable_dynamic_pool_count: 0,
             initrd: None,
         }
     }
@@ -72,6 +107,10 @@ impl MemoryDescription {
 
     pub fn reservations(&self) -> &[Reservation] {
         &self.reservations[..self.reservation_count]
+    }
+
+    pub fn reusable_dynamic_pools(&self) -> &[DynamicPoolInfo] {
+        &self.reusable_dynamic_pools[..self.reusable_dynamic_pool_count]
     }
 
     pub fn initrd(&self) -> Option<PhysicalRange> {
@@ -97,6 +136,15 @@ impl MemoryDescription {
         }
         self.reservations[self.reservation_count] = reservation;
         self.reservation_count += 1;
+        Ok(())
+    }
+
+    fn push_reusable_dynamic_pool(&mut self, pool: DynamicPoolInfo) -> Result<(), FdtMemoryError> {
+        if self.reusable_dynamic_pool_count == self.reusable_dynamic_pools.len() {
+            return Err(FdtMemoryError::TooManyDynamicPools);
+        }
+        self.reusable_dynamic_pools[self.reusable_dynamic_pool_count] = pool;
+        self.reusable_dynamic_pool_count += 1;
         Ok(())
     }
 
@@ -136,6 +184,11 @@ struct Node<'a> {
     device_type_memory: bool,
     reg: Option<&'a [u8]>,
     dynamic_size: Option<&'a [u8]>,
+    dynamic_alignment: Option<&'a [u8]>,
+    dynamic_alloc_ranges: Option<&'a [u8]>,
+    compatible_shared_dma_pool: bool,
+    is_reusable: bool,
+    is_no_map: bool,
     initrd_start: Option<&'a [u8]>,
     initrd_end: Option<&'a [u8]>,
     has_ranges: bool,
@@ -159,6 +212,11 @@ impl Node<'_> {
             device_type_memory: false,
             reg: None,
             dynamic_size: None,
+            dynamic_alignment: None,
+            dynamic_alloc_ranges: None,
+            compatible_shared_dma_pool: false,
+            is_reusable: false,
+            is_no_map: false,
             initrd_start: None,
             initrd_end: None,
             has_ranges: false,
@@ -168,8 +226,18 @@ impl Node<'_> {
     }
 }
 
-/// Parse and validate RAM and reservation metadata from one FDT blob.
+/// Parse and validate RAM and reservation metadata from one FDT blob using the
+/// default fail-closed dynamic-reservation policy.
 pub fn parse_memory_description(bytes: &[u8]) -> Result<MemoryDescription, FdtMemoryError> {
+    parse_memory_description_with_policy(bytes, DynamicReservationPolicy::FailClosed)
+}
+
+/// Parse and validate RAM and reservation metadata from one FDT blob with an
+/// explicit policy for Linux `shared-dma-pool` + `reusable` dynamic children.
+pub fn parse_memory_description_with_policy(
+    bytes: &[u8],
+    policy: DynamicReservationPolicy,
+) -> Result<MemoryDescription, FdtMemoryError> {
     let header = Header::parse(bytes)?;
     let mut description = MemoryDescription::empty();
     let memreserve_end = parse_memreserve(bytes, header, &mut description)?;
@@ -180,7 +248,7 @@ pub fn parse_memory_description(bytes: &[u8]) -> Result<MemoryDescription, FdtMe
     if header.memreserve < strings_end && header.strings < memreserve_end {
         return Err(FdtMemoryError::BadBlockBounds);
     }
-    parse_structure(bytes, header, &mut description)?;
+    parse_structure(bytes, header, policy, &mut description)?;
     description.sort_and_validate_ram()?;
     Ok(description)
 }
@@ -284,6 +352,7 @@ fn parse_memreserve(
 fn parse_structure(
     bytes: &[u8],
     header: Header,
+    policy: DynamicReservationPolicy,
     output: &mut MemoryDescription,
 ) -> Result<(), FdtMemoryError> {
     let struct_end = header.structure + header.structure_size;
@@ -337,7 +406,7 @@ fn parse_structure(
                     return Err(FdtMemoryError::MalformedStructure);
                 }
                 let node = nodes[depth - 1];
-                finish_node(node, output)?;
+                finish_node(node, policy, output)?;
                 depth -= 1;
             }
             FDT_PROP => {
@@ -400,6 +469,13 @@ fn apply_property<'a>(
         }
         b"reg" => node.reg = Some(data),
         b"size" => node.dynamic_size = Some(data),
+        b"alignment" if node.is_reserved_child => node.dynamic_alignment = Some(data),
+        b"alloc-ranges" if node.is_reserved_child => node.dynamic_alloc_ranges = Some(data),
+        b"compatible" if node.is_reserved_child => {
+            node.compatible_shared_dma_pool = string_list_contains(data, b"shared-dma-pool");
+        }
+        b"reusable" if node.is_reserved_child => node.is_reusable = data.is_empty(),
+        b"no-map" if node.is_reserved_child => node.is_no_map = data.is_empty(),
         b"linux,initrd-start" if node.is_chosen => node.initrd_start = Some(data),
         b"linux,initrd-end" if node.is_chosen => node.initrd_end = Some(data),
         b"ranges" => {
@@ -412,7 +488,11 @@ fn apply_property<'a>(
     Ok(())
 }
 
-fn finish_node(node: Node<'_>, output: &mut MemoryDescription) -> Result<(), FdtMemoryError> {
+fn finish_node(
+    node: Node<'_>,
+    policy: DynamicReservationPolicy,
+    output: &mut MemoryDescription,
+) -> Result<(), FdtMemoryError> {
     if node.is_reserved_parent && (!node.has_ranges || !node.ranges_empty) {
         return Err(FdtMemoryError::MissingReservedRanges);
     }
@@ -452,15 +532,56 @@ fn finish_node(node: Node<'_>, output: &mut MemoryDescription) -> Result<(), Fdt
             if !matches!(size_cells, 1 | 2) || size.len() != size_cells * 4 {
                 return Err(FdtMemoryError::BadCellTuple);
             }
-            if decode_cells(size)? == 0 {
+            let size_val = decode_cells(size)?;
+            if size_val == 0 {
                 return Err(FdtMemoryError::InvalidRange);
             }
-            output.push_reservation(Reservation::unresolved(ReservationKind::FdtReservedMemory))?;
+            let reusable_cma =
+                node.compatible_shared_dma_pool && node.is_reusable && !node.is_no_map;
+            if policy == DynamicReservationPolicy::IgnoreReusableSharedDmaPool && reusable_cma {
+                let alignment = match node.dynamic_alignment {
+                    Some(align_bytes) => {
+                        if align_bytes.len() != size_cells * 4 {
+                            return Err(FdtMemoryError::BadCellTuple);
+                        }
+                        Some(decode_cells(align_bytes)?)
+                    }
+                    None => None,
+                };
+                let alloc_range = match node.dynamic_alloc_ranges {
+                    Some(range_bytes) => {
+                        let mut iter =
+                            decode_reg(range_bytes, node.reg_address_cells, node.reg_size_cells)?;
+                        let first = iter.next();
+                        if let Some(r) = first {
+                            r.end().map_err(|_| FdtMemoryError::InvalidRange)?;
+                        }
+                        first
+                    }
+                    None => None,
+                };
+                output.push_reusable_dynamic_pool(DynamicPoolInfo {
+                    size: size_val,
+                    alignment,
+                    alloc_range,
+                })?;
+            } else {
+                output.push_reservation(Reservation::unresolved(
+                    ReservationKind::FdtReservedMemory,
+                ))?;
+            }
         } else {
             return Err(FdtMemoryError::BadCellTuple);
         }
     }
     Ok(())
+}
+
+fn string_list_contains(data: &[u8], needle: &[u8]) -> bool {
+    if data.is_empty() || *data.last().unwrap_or(&1) != 0 {
+        return false;
+    }
+    data.split(|&b| b == 0).any(|entry| entry == needle)
 }
 
 fn decode_reg(
@@ -624,6 +745,11 @@ mod tests {
             "size",
             "linux,initrd-start",
             "linux,initrd-end",
+            "compatible",
+            "reusable",
+            "no-map",
+            "alignment",
+            "alloc-ranges",
         ] {
             strings.extend_from_slice(value.as_bytes());
             strings.push(0);
@@ -640,6 +766,11 @@ mod tests {
             "size" => 38,
             "linux,initrd-start" => 43,
             "linux,initrd-end" => 62,
+            "compatible" => 79,
+            "reusable" => 90,
+            "no-map" => 99,
+            "alignment" => 106,
+            "alloc-ranges" => 116,
             _ => panic!("unknown property name"),
         }
     }
@@ -1018,6 +1149,123 @@ mod tests {
             parse_memory_description(&build_fdt(partial, &[])).unwrap_err(),
             FdtMemoryError::BadCellTuple
         );
+    }
+
+    #[test]
+    fn reusable_shared_dma_pool_policy_inspects_cma_and_still_fails_closed_on_unknown() {
+        let build_dynamic_fdt = |with_compatible: bool, with_reusable: bool, with_no_map: bool| {
+            let mut structure = Vec::new();
+            begin_node(&mut structure, "");
+            property(&mut structure, name_offset("#address-cells"), &u32_data(2));
+            property(&mut structure, name_offset("#size-cells"), &u32_data(2));
+
+            begin_node(&mut structure, "memory@80000000");
+            let mut reg = Vec::new();
+            for value in [0, 0x8000_0000, 0, 0x8000_0000] {
+                push_u32(&mut reg, value);
+            }
+            property(&mut structure, name_offset("reg"), &reg);
+            end_node(&mut structure);
+
+            begin_node(&mut structure, "reserved-memory");
+            property(&mut structure, name_offset("#address-cells"), &u32_data(2));
+            property(&mut structure, name_offset("#size-cells"), &u32_data(2));
+            property(&mut structure, name_offset("ranges"), &[]);
+
+            begin_node(&mut structure, "static@85600000");
+            let mut sreg = Vec::new();
+            for value in [0, 0x8560_0000, 0, 0x0010_0000] {
+                push_u32(&mut sreg, value);
+            }
+            property(&mut structure, name_offset("reg"), &sreg);
+            end_node(&mut structure);
+
+            begin_node(&mut structure, "linux,cma");
+            if with_compatible {
+                property(
+                    &mut structure,
+                    name_offset("compatible"),
+                    b"shared-dma-pool\0",
+                );
+            }
+            let mut sz = Vec::new();
+            push_u32(&mut sz, 0);
+            push_u32(&mut sz, 0x02c0_0000);
+            property(&mut structure, name_offset("size"), &sz);
+            let mut align = Vec::new();
+            push_u32(&mut align, 0);
+            push_u32(&mut align, 0x0040_0000);
+            property(&mut structure, name_offset("alignment"), &align);
+            let mut ar = Vec::new();
+            for value in [0, 0x8000_0000, 0, 0x2000_0000] {
+                push_u32(&mut ar, value);
+            }
+            property(&mut structure, name_offset("alloc-ranges"), &ar);
+            if with_reusable {
+                property(&mut structure, name_offset("reusable"), &[]);
+            }
+            if with_no_map {
+                property(&mut structure, name_offset("no-map"), &[]);
+            }
+            end_node(&mut structure);
+
+            end_node(&mut structure);
+            end_node(&mut structure);
+            push_u32(&mut structure, FDT_END);
+            build_fdt(structure, &[])
+        };
+
+        let cma_fdt = build_dynamic_fdt(true, true, false);
+        let objects = BootObjects {
+            kernel_image: PhysicalRange::new(0x8008_0000, 0x10_0000),
+            fdt_blob: PhysicalRange::new(0x8200_0000, cma_fdt.len() as u64),
+        };
+        let mut out = [PhysicalRange::default(); 8];
+
+        // Default FailClosed still rejects the dynamic CMA pool.
+        let strict = parse_memory_description(&cma_fdt).unwrap();
+        assert_eq!(strict.reusable_dynamic_pools().len(), 0);
+        assert_eq!(
+            derive_free_regions(strict.ram(), strict.reservations(), objects, &mut out),
+            Err(arm64_boot_contract::ValidationError::UnresolvedReservation)
+        );
+
+        // Explicit IgnoreReusableSharedDmaPool records the pool and keeps static reservations.
+        let relaxed = parse_memory_description_with_policy(
+            &cma_fdt,
+            DynamicReservationPolicy::IgnoreReusableSharedDmaPool,
+        )
+        .unwrap();
+        assert_eq!(relaxed.reservations().len(), 1);
+        assert_eq!(
+            relaxed.reusable_dynamic_pools(),
+            &[DynamicPoolInfo {
+                size: 0x02c0_0000,
+                alignment: Some(0x0040_0000),
+                alloc_range: Some(PhysicalRange::new(0x8000_0000, 0x2000_0000)),
+            }]
+        );
+        let free_count =
+            derive_free_regions(relaxed.ram(), relaxed.reservations(), objects, &mut out).unwrap();
+        assert!(free_count >= 3);
+
+        // Missing `reusable`, missing `shared-dma-pool`, or carrying `no-map` MUST still fail closed.
+        for bad_fdt in [
+            build_dynamic_fdt(true, false, false),
+            build_dynamic_fdt(false, true, false),
+            build_dynamic_fdt(true, true, true),
+        ] {
+            let parsed = parse_memory_description_with_policy(
+                &bad_fdt,
+                DynamicReservationPolicy::IgnoreReusableSharedDmaPool,
+            )
+            .unwrap();
+            assert!(parsed.reusable_dynamic_pools().is_empty());
+            assert_eq!(
+                derive_free_regions(parsed.ram(), parsed.reservations(), objects, &mut out),
+                Err(arm64_boot_contract::ValidationError::UnresolvedReservation)
+            );
+        }
     }
 
     #[test]
