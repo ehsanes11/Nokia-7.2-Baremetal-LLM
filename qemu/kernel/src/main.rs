@@ -13,6 +13,8 @@ use arm64_feature_policy::{
 use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
 use bmllm_qemu_memory_kernel::heap::BoundedHeap;
+use bmllm_qemu_memory_kernel::mmu::enable_el1_mmu_and_caches;
+use bmllm_qemu_memory_kernel::timer::{read_cntfrq_el0, read_cntvct_el0, ticks_to_us};
 use compute::Backend as ComputeBackend;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::global_asm;
@@ -182,6 +184,31 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
         description.reservations().len()
     )
     .ok();
+
+    // SAFETY: Single-core QEMU virt EL1 entry; FDT-reported RAM banks contain
+    // the running image, stack, page tables, and FDT blob, and UART_BASE is
+    // mapped in L1[0] as Device-nGnRnE.
+    let mmu_report = match unsafe { enable_el1_mmu_and_caches(description.ram(), UART_BASE as u64) }
+    {
+        Ok(report) => report,
+        Err(_) => fail(&mut uart, "EL1 MMU and cache enable failed"),
+    };
+    writeln!(
+        &mut uart,
+        "mmu-cache el={} sctlr={:#x} mair={:#x} tcr={:#x} mapped_2m_blocks={}",
+        mmu_report.el,
+        mmu_report.sctlr_el1,
+        mmu_report.mair_el1,
+        mmu_report.tcr_el1,
+        mmu_report.mapped_2m_blocks
+    )
+    .ok();
+    writeln!(&mut uart, "MMU CACHE ENABLE PASS").ok();
+
+    let cntfrq_hz = read_cntfrq_el0();
+    if cntfrq_hz == 0 {
+        fail(&mut uart, "CNTFRQ_EL0 reported zero frequency");
+    }
     let image_start = addr_of!(__image_start) as u64;
     let image_end = addr_of!(__image_end) as u64;
     let objects = BootObjects {
@@ -365,6 +392,38 @@ pub extern "C" fn rust_main(x0: u64, x1: u64, x2: u64, x3: u64) -> ! {
                 .ok();
                 writeln!(&mut uart, "SCALAR VS NEON MULTISTEP PARITY PASS").ok();
                 writeln!(&mut uart, "SCALAR VS NEON PARITY PASS").ok();
+
+                let (
+                    Some(scalar_prefill_us),
+                    Some(scalar_decode_us),
+                    Some(neon_prefill_us),
+                    Some(neon_decode_us),
+                ) = (
+                    ticks_to_us(scalar_outcome.prefill_ticks, cntfrq_hz),
+                    ticks_to_us(scalar_outcome.decode_ticks, cntfrq_hz),
+                    ticks_to_us(neon_outcome.prefill_ticks, cntfrq_hz),
+                    ticks_to_us(neon_outcome.decode_ticks, cntfrq_hz),
+                )
+                else {
+                    fail(&mut uart, "timer tick conversion overflowed");
+                };
+                if scalar_outcome.prefill_ticks == 0
+                    && scalar_outcome.decode_ticks == 0
+                    && neon_outcome.prefill_ticks == 0
+                    && neon_outcome.decode_ticks == 0
+                {
+                    fail(&mut uart, "CNTVCT_EL0 did not advance during inference");
+                }
+                writeln!(
+                    &mut uart,
+                    "timer cntfrq_hz={cntfrq_hz} scalar_prefill_us={scalar_prefill_us} scalar_decode_us={scalar_decode_us} neon_prefill_us={neon_prefill_us} neon_decode_us={neon_decode_us} scalar_prefill_ticks={} scalar_decode_ticks={} neon_prefill_ticks={} neon_decode_ticks={}",
+                    scalar_outcome.prefill_ticks,
+                    scalar_outcome.decode_ticks,
+                    neon_outcome.prefill_ticks,
+                    neon_outcome.decode_ticks
+                )
+                .ok();
+                writeln!(&mut uart, "TIMER BENCHMARK PASS").ok();
                 neon_outcome
             }
             PolicyBackend::Scalar => {
@@ -492,6 +551,8 @@ struct MultiStepOutcome {
     decode_step_logits: Vec<Vec<f32>>,
     generated_tokens: [u32; GENERATED_COUNT],
     decoded: Vec<u8>,
+    prefill_ticks: u64,
+    decode_ticks: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -579,9 +640,14 @@ fn run_multistep_inference<B: ComputeBackend>(
     )
     .map_err(|_| "synthetic inference session failed")?;
     let mut hook = NoHook;
+    let prefill_start = read_cntvct_el0();
     session
         .prefill(prompt, backend, pool, &mut hook)
         .map_err(|_| "synthetic prefill failed")?;
+    let prefill_end = read_cntvct_el0();
+    let prefill_ticks = prefill_end
+        .checked_sub(prefill_start)
+        .ok_or("CNTVCT_EL0 went backwards during prefill")?;
     let prefill_logits = session.logits().to_vec();
     if prefill_logits.is_empty() || !prefill_logits.iter().all(|v| v.is_finite()) {
         return Err("synthetic prefill produced non-finite logits");
@@ -592,6 +658,7 @@ fn run_multistep_inference<B: ComputeBackend>(
     generated_tokens[0] = next_token;
 
     let mut decode_step_logits = Vec::with_capacity(decode_steps);
+    let decode_start = read_cntvct_el0();
     for step in 0..decode_steps {
         session
             .decode(next_token, backend, pool, &mut hook)
@@ -604,6 +671,10 @@ fn run_multistep_inference<B: ComputeBackend>(
         generated_tokens[step + 1] = next_token;
         decode_step_logits.push(step_logits);
     }
+    let decode_end = read_cntvct_el0();
+    let decode_ticks = decode_end
+        .checked_sub(decode_start)
+        .ok_or("CNTVCT_EL0 went backwards during decode")?;
 
     let mut decoded = Vec::new();
     tokenizer.decode(&generated_tokens, &mut decoded);
@@ -612,6 +683,8 @@ fn run_multistep_inference<B: ComputeBackend>(
         decode_step_logits,
         generated_tokens,
         decoded,
+        prefill_ticks,
+        decode_ticks,
     })
 }
 

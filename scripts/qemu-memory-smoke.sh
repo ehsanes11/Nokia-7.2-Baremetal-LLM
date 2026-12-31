@@ -37,6 +37,10 @@ if [[ "$qemu_status" -ne 0 && "$qemu_status" -ne 124 ]]; then
     echo "qemu-memory-smoke: QEMU exited with status $qemu_status" >&2
     exit "$qemu_status"
 fi
+if ! grep -q 'MMU CACHE ENABLE PASS' "$log"; then
+    echo "qemu-memory-smoke: MMU/cache enable pass marker missing" >&2
+    exit 1
+fi
 if ! grep -q 'CPU FEATURE DECODE PASS' "$log"; then
     echo "qemu-memory-smoke: CPU feature decode pass marker missing" >&2
     exit 1
@@ -55,6 +59,10 @@ if ! grep -q 'SCALAR VS NEON MULTISTEP PARITY PASS' "$log"; then
 fi
 if ! grep -q 'SCALAR VS NEON PARITY PASS' "$log"; then
     echo "qemu-memory-smoke: scalar-vs-neon parity pass marker missing" >&2
+    exit 1
+fi
+if ! grep -q 'TIMER BENCHMARK PASS' "$log"; then
+    echo "qemu-memory-smoke: timer benchmark pass marker missing" >&2
     exit 1
 fi
 if ! grep -q 'HEAP RECLAMATION ZERO-LEAK PASS' "$log"; then
