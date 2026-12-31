@@ -191,3 +191,34 @@ Extracted directly from both SDM660 DTBs (`DTB[2]` and `DTB[3]`, `/soc` `#addres
 | Media & speed modes | `qcom,nonremovable`; `HS400_1p8v`, `HS200_1p8v`, `DDR_1p8v` | Removable; `SDR12`, `SDR25`, `SDR50`, `DDR50`, `SDR104` |
 | Clock rates (`qcom,clk-rates`) | `400 kHz .. 384 MHz` (`iface_clk`, `core_clk`, `ice_core_clk`) | `400 kHz .. 200 MHz` (`iface_clk`, `core_clk`) |
 | Voltages | `vdd = 2.95 V`, `vdd-io = 1.8 V` (`vdd-io-always-on`) | `vdd = 2.95 V`, `vdd-io = 1.8–2.95 V` |
+
+
+## Stage A & Stage B live eMMC + 8-core `SmolLM2-135M` verification — 2026-12-31 (`boot_b`, commit `2cbac6a`)
+
+### Stage A — Live SDHCI 64-bit ADMA2 & GPT verification (`EMMC GPT PROBE PASS`)
+
+Live register snapshot read directly from `/soc/sdhci@c0c4000` (`hc_mem`) and `0x0c0c_5000` (`cmdq_mem`) at ABL handoff on physical Nokia 7.2:
+- `hc_mem @ 0x0c0c_4000`: `ver = 0x6b02` (SDHCI 3.00, Qualcomm MSM v5), `cap0 = 0x742dc8b2` (`ADMA2=1`, `64bit_sys_bus=1`, `SDMA=0`, `8bit_embedded=1`, `1.8V`, `200 MHz` base clock), `pstate = 0x01f8_00f0` (idle), `hostctl = 0x38` (`EXT_DAT_WIDTH` 8-bit + `DMA_SEL = 0b11` 64-bit ADMA2), `pwr = 0x0b` (1.8V bus power ON), `clk = 0x0007`, `hctl2 = 0x0003` (HS200), `ist_en = 0x003f`, `est_en = 0x07ff`, `sig_en = 0`, `xfer = 0x0033`.
+- `cmdq_mem @ 0x0c0c_5000`: `ver = 0x510`, `cfg = 0x0 (en=0)`, `ctl = 0x0`, `is = 0x0` (Command Queueing Engine disabled).
+- Live eMMC GPT verified read-only via 64-bit ADMA2:
+  - `LBA 0 (MBR): sig=0xaa55`
+  - `GPT: EFI PART rev=0x10000 entries=68 entry_lba=2 crc=OK`
+  - `usable_lba = 34..244,277,214` (`backup = 244,277,247`, 128 GB internal eMMC)
+  - `system_a`: `idx=14`, `lba = 524,288..6,815,743` (`3,072 MiB`)
+  - `boot_b`: `idx=13`, `lba = 393,216..524,287` (`64 MiB`)
+
+### Stage B — `SmolLM2-135M-Instruct-Q4_0.gguf` loaded from eMMC `system_a` & 4-way 8-core SMP benchmark (32 tokens)
+
+Booted `tmp/nokia-smollm2-emmc-boot.img` directly from `boot_b` on physical Nokia 7.2 (`DDV_sprout`, SDM660):
+
+| Configuration | Active cores | Prefill (`tok/s`) | Decode (`tok/s`) | Decode scaling | Token parity |
+|---|---:|---:|---:|---:|---|
+| `1x Silver` (primary boot core) | 1 | `8.84` | `5.09` | `1.00×` | Baseline (32/32) |
+| `1x Gold` (single Gold core) | 1 | `7.35` | `5.18` | `1.01×` | `32/32 OK` |
+| `4x Gold L2` (same-cluster Gold only) | 4 | `27.74` | `17.96` | `3.52×` | `32/32 OK` |
+| `ALL cores` (4 Gold + 4 Silver) | 8 | **`54.69`** (`6.19×`) | **`32.31`** | **`6.34×`** | `32/32 OK` |
+
+- `IMG: base=0x80080000 size=0x14c000 relocs=1600`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip=124 dev4k=2`.
+- `HEAP: base=0x100000000 size=128 MiB stacks=0x108000000 (Bank 1)`, `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`.
+- `STORE: "SmolLM2-135M-Instruct-Q4_0.gguf" (91,893,088 B, crc32=0x4603f43d)`, **`EMMC LOAD PASS: 61.7 MiB/s (1,419 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=30 dim=576 load=161,287 us`.
+- `HEAP: peak_live=9,901,051 B peak_blk=11,388,432 B`, `RECLAIM: base=3,179,467 after1=3,179,467 after2=3,179,467 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.

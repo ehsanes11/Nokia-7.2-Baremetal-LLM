@@ -1,8 +1,8 @@
 # Project status
 
-**Current phase:** **8-CORE BARE-METAL SMP LLM RECORD VERIFIED ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` (`baa66df`) booted directly from `boot_b` with **all 8/8 cores online (4 Gold + 4 Silver)** via PSCI 1.0 SMC, achieving **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** on `stories15M-q4_0.gguf` (`64/64 SMP TOKEN PARITY: PASS`, zero-leak reclamation, 104 px notch clearance)
+**Current phase:** **END-TO-END 8-CORE BARE-METAL SMP LLM FROM INTERNAL eMMC VERIFIED ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` (`2cbac6a`) booted directly from `boot_b`, read live GPT + `91.89 MiB` `SmolLM2-135M-Instruct-Q4_0.gguf` from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2) at **`61.7 MiB/s` (`1,419 ms`, `CRC32=OK`)**, brought up **all 8/8 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, and achieved **`32.31 tok/s` decode (`6.34×`)** and **`54.69 tok/s` prefill (`6.19×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation) — alongside **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** on `stories15M-q4_0.gguf`
 
-**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference (`stories260K`, `stories15M-q4_0`, `SmolLM2-135M-Instruct-Q4_0`) validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) at `278.90 tok/s` decode (`5.42×`) and `801.15 tok/s` prefill (`5.23×`)**
+**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) on both `stories15M-q4_0.gguf` (`801.15 / 278.90 tok/s`) and `SmolLM2-135M-Instruct-Q4_0.gguf` loaded directly from internal eMMC (`54.69 / 32.31 tok/s`, `6.34×` decode speedup)**
 
 **Last updated:** 2026-12-31
 
@@ -80,13 +80,23 @@
   - Root-cause explanation: our first SMP build (`99bb362`) saw flat `~51 tok/s` decode because `SmpPoolView` did not override `platform_api::WorkerPool::run_chunked` / `run_chunked_bytes` (which `inference-core::matvec_fused`, RoPE, attention, and quantization invoke during batch=1 decode, falling back to serial execution on the Silver caller) and used pure `wfe`/`sev` barriers. Adding parallel `run_chunked`/`run_chunked_bytes` + bounded `HYBRID_SPIN_ITERS = 2048` spin-before-`wfe` (`baa66df`) unlocked **5.42× decode** and **5.23× prefill** across all 8 cores.
   - Integrity: `HEAP: peak_live=3,591,503 B peak_blk=4,538,496 B`, `RECLAIM: base=1,294,495 after1=1,294,495 after2=1,294,495 free_blks=1 ok=true`, `SMP TOKEN PARITY (64/64): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
 
+- **Executed Stage A & Stage B bare-metal eMMC large-model inference (`SmolLM2-135M-Instruct-Q4_0.gguf`) across all 8/8 cores on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`, commit `2cbac6a`):**
+  - **Stage A (`EMMC GPT PROBE PASS`, read-only 64-bit ADMA2 on `/soc/sdhci@c0c4000`):**
+    - Live registers: `ver=0x6b02`, `cap0=0x742dc8b2` (`ADMA2=1`, `64bit=1`, `SDMA=0`, `8bit=1`, `200 MHz`), `hostctl=0x38` (8-bit + 64-bit ADMA2), `pwr=0x0b`, `clk=0x0007`, `hctl2=0x0003` (HS200), `CQE @ 0xc0c5000 cfg=0(en=0)`.
+    - Live GPT parsed: `LBA 0 (MBR): sig=0xaa55`, `GPT: EFI PART rev=0x10000 entries=68 entry_lba=2 crc=OK`, `usable_lba=34..244277214 (backup=244277247)`, `system_a: idx=14 lba=524288..6815743 (3072 MiB)`, `boot_b: idx=13 lba=393216..524287 (64 MiB)`.
+  - **Stage B (`SmolLM2-135M-Instruct-Q4_0.gguf`, 8-core SMP loaded from `system_a` eMMC into Bank 1):**
+    - `IMG: base=0x80080000 size=0x14c000 relocs=1600`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip=124 dev4k=2`, `HEAP: base=0x100000000 size=128 MiB stacks=0x108000000 (Bank 1)`, `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`.
+    - `STORE: "SmolLM2-135M-Instruct-Q4_0.gguf" (91893088 B, crc32=0x4603f43d)`, **`EMMC LOAD PASS: 61.7 MiB/s (1419 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=30 dim=576 load=161287 us`.
+    - 4-way 32-token benchmark on physical silicon:
+      - `1x Silver (1c)`: prefill `8.84 tok/s`, decode `5.09 tok/s` (`1.00×`), `match=OK`.
+      - `1x Gold (1c)`: prefill `7.35 tok/s`, decode `5.18 tok/s` (`1.01×`), `match=OK`.
+      - `4x Gold L2 (4c)`: prefill `27.74 tok/s`, decode **`17.96 tok/s` (`3.52×`)**, `match=OK`.
+      - `ALL cores (8c)`: prefill **`54.69 tok/s` (`6.19×`)**, decode **`32.31 tok/s` (`6.34×`)**, `match=OK`.
+    - Integrity: `HEAP: peak_live=9,901,051 B peak_blk=11,388,432 B`, `RECLAIM: base=3,179,467 after1=3,179,467 after2=3,179,467 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
 ## Active work
 
-- **Phases 1–4 (eMMC large-model loader for `SmolLM2-135M-Instruct-Q4_0.gguf`) implemented & offline-verified (awaiting user physical execution on `boot_b` / `system_a`):**
-  - Verified internal eMMC controller directly from SDM660 DTBs (`DTB[2]` & `DTB[3]`, `msm-id=<0x13d 0>`) in `tmp/nokia-appended.dtb` and `ro.boot.bootdevice=c0c4000.sdhci`: `/soc/sdhci@c0c4000` (`alias sdhc1`, `compatible="qcom,sdhci-msm-v5"`, `qcom,nonremovable`, `hc_mem = 0x0c0c_4000` / `0x1000`, `cmdq_mem = 0x0c0c_5000` / `0x1000`).
-  - Extended `platform/nokia-llm/src/mmu.rs` to map **only** the single 4 KiB page `0x0c0c_4000..0x0c0c_5000` (`L1[0] -> L2[96] -> L3[196]`) as Device-nGnRnE (`Attr0=0x00`, PXN+UXN) when eMMC features are enabled, keeping all other low MMIO and all TrustZone/Hyp/Modem/ADSP/CDSP/WLAN carveouts unmapped (`0`).
-  - Added read-only PIO SDHCI driver (`platform/nokia-llm/src/sdhci.rs`, `CMD17`/`CMD18`/`CMD12` only, bounded `CNTVCT_EL0` timeouts, zero write/erase opcodes), host-tested GPT parser (`platform/nokia-llm/src/gpt.rs`, `EFI PART` + CRC32 + UTF-16LE `"system_a"` match), and `BMLLMGGF` v1 container verifier (`platform/nokia-llm/src/model_store.rs`, CRC32 + `GGUF` magic) plus host packer `scripts/pack-emmc-model.sh`.
-  - Built and binary-verified Stage A (`tmp/nokia-emmc-gpt-probe-boot.img`, read-only GPT probe, `image_size=0x36000`) and Stage B (`tmp/smollm2-135m-emmc.bin` + `tmp/nokia-smollm2-emmc-boot.img`, 128 MiB Bank 1 heap + 2 MiB stacks at `0x1_0800_0000` + Bank 1 model buffer at `0x1_1000_0000` + 4-way 8-core 32-token benchmark, `image_size=0x146000`) offline; physical execution on Nokia 7.2 awaits user approval.
+- Explore larger open-weight models inside the verified 3,072 MiB `system_a` eMMC store and ~3.96 GiB Bank 1 DRAM (e.g., 360M–1.5B Q4_0 GGUF models, interactive prompt input / USB/touch/UART console, and further NEON matvec optimization).
 
 ## Test and validation results
 

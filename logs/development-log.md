@@ -350,3 +350,28 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 - `platform/nokia-llm/src/sdhci.rs`: minimal read-only PIO SDHCI driver (`CMD17`, `CMD18`, `CMD12` only; zero write/erase commands; bounded `CNTVCT_EL0` timeouts; fails loudly if ABL did not leave bus power/internal clock active).
 - `platform/nokia-llm/src/gpt.rs` & `platform/nokia-llm/src/model_store.rs` (`#![forbid(unsafe_code)]`): IEEE CRC32-verified GPT parser (`EFI PART`, UTF-16LE `"system_a"` match, LBA bounds) and 512-byte `BMLLMGGF` v1 model container verifier (`GGUF` magic + payload CRC32) with host unit tests.
 - `platform/nokia-llm/src/main.rs` & `scripts/pack-emmc-model.sh`: wired Stage A (`--features emmc-gpt-probe`, read-only LBA 0–33 diagnostic) and Stage B (`--features emmc-model-loader`, 128 MiB Bank 1 heap `0x1_0000_0000`, 2 MiB stacks `0x1_0800_0000`, Bank 1 model buffer `0x1_1000_0000`, 4-way 8-core 32-token benchmark), added both modes to `scripts/validate-portable-crates.sh` (`-D warnings`), and packed/binary-verified `tmp/nokia-emmc-gpt-probe-boot.img`, `tmp/smollm2-135m-emmc.bin`, and `tmp/nokia-smollm2-emmc-boot.img` offline.
+
+
+## 2026-12-31 — COMPLETE END-TO-END VICTORY on physical Nokia 7.2: 64-bit ADMA2 eMMC GPT + 8-core `SmolLM2-135M` at `32.31 tok/s` (`6.34×`)
+
+### Live SDHCI Root-Cause & 64-bit ADMA2 Switch (`67ed216`, `2cbac6a`)
+
+- Initial PIO Stage A probes booted cleanly and captured exact live registers from `/soc/sdhci@c0c4000` (`hc_mem`) and `0x0c0c_5000` (`cmdq_mem`): `ver=0x6b02`, `cap0=0x742dc8b2` (`ADMA2=1`, `64bit_sys_bus=1`, `SDMA=0`, `8bit_embedded=1`, `200 MHz`), `hostctl=0x38` (`EXT_DAT_WIDTH | ADMA2_64`), `pwr=0x0b`, `clk=0x0007`, `hctl2=0x0003` (HS200), `xfer=0x0033`, `CQE cfg=0(en=0)`.
+- Switched `platform/nokia-llm/src/sdhci.rs` to strictly read-only **64-bit ADMA2** (`CMD17` `xfer=0x0013` / `CMD18` `xfer=0x0033` + `CMD12`, 64-byte-aligned Bank 0 16 KiB DMA bounce buffer + single-entry `Adma2Desc64` with `dc cvac` / `dc civac` cache maintenance, preserving ABL's exact `hostctl=0x38`).
+
+### Verified Directly on Physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`, zero Linux / zero Android)
+
+- **Stage A (`EMMC GPT PROBE PASS`):**
+  - `LBA 0 (MBR): sig=0xaa55`
+  - `GPT: EFI PART rev=0x10000 entries=68 entry_lba=2 crc=OK`, `usable_lba=34..244277214 (backup=244277247)`
+  - `system_a: idx=14 lba=524288..6815743 (3072 MiB)`, `boot_b: idx=13 lba=393216..524287 (64 MiB)`
+- **Stage B (`SmolLM2-135M-Instruct-Q4_0.gguf`, 32 tokens, loaded from eMMC `system_a`):**
+  - `IMG: base=0x80080000 size=0x14c000 relocs=1600`, `MMU+CACHE: sctlr=0xc01805 wb_2m=2923 fb_nc_2m=5 skip=124 dev4k=2`, `HEAP: base=0x100000000 size=128 MiB stacks=0x108000000 (Bank 1)`.
+  - `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`, `SDHCI @ 0xc0c4000: ver=0x6b02 pwr=0x0b clk=0x0007`.
+  - `STORE: "SmolLM2-135M-Instruct-Q4_0.gguf" (91893088 B, crc32=0x4603f43d)`, **`EMMC LOAD PASS: 61.7 MiB/s (1419 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=30 dim=576 load=161287 us`.
+  - 4-way benchmark results:
+    - `1x Silver   (1c)`: `pf= 8.84 dec= 5.09 tok/s (1.00x) match=OK`
+    - `1x Gold     (1c)`: `pf= 7.35 dec= 5.18 tok/s (1.01x) match=OK`
+    - `4x Gold L2  (4c)`: `pf=27.74 dec=17.96 tok/s (3.52x) match=OK`
+    - `ALL cores   (8c)`: **`pf=54.69 (6.19x) dec=32.31 tok/s (6.34x) match=OK`**
+  - `HEAP: peak_live=9901051 B peak_blk=11388432 B`, `RECLAIM: base=3179467 after1=3179467 after2=3179467 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
