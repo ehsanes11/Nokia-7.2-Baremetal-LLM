@@ -222,3 +222,20 @@ Booted `tmp/nokia-smollm2-emmc-boot.img` directly from `boot_b` on physical Noki
 - `HEAP: base=0x100000000 size=128 MiB stacks=0x108000000 (Bank 1)`, `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`.
 - `STORE: "SmolLM2-135M-Instruct-Q4_0.gguf" (91,893,088 B, crc32=0x4603f43d)`, **`EMMC LOAD PASS: 61.7 MiB/s (1,419 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=30 dim=576 load=161,287 us`.
 - `HEAP: peak_live=9,901,051 B peak_blk=11,388,432 B`, `RECLAIM: base=3,179,467 after1=3,179,467 after2=3,179,467 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
+
+## `SmolLM2-360M-Instruct-Q4_0.gguf` eMMC + 8-core SMP verification — 2026-12-31 (`boot_b`, commit `e4bb14e`)
+
+Booted `tmp/nokia-smollm2-360m-emmc-boot.img` directly from `boot_b` on physical Nokia 7.2 (`DDV_sprout`, SDM660) with `tmp/smollm2-360m-emmc.bin` staged in `system_a`:
+
+| Configuration | Active cores | Prefill (`tok/s`) | Decode (`tok/s`) | Decode scaling | Token parity |
+|---|---:|---:|---:|---:|---|
+| `1x Silver` (primary boot core) | 1 | `3.04` | `1.81` | `1.00×` | Baseline (32/32) |
+| `1x Gold` (single Gold core) | 1 | `2.42` | `1.79` | `0.98×` | `32/32 OK` |
+| `4x Gold L2` (same-cluster Gold only) | 4 | `9.46` | `6.46` | `3.56×` | `32/32 OK` |
+| `ALL cores` (4 Gold + 4 Silver) | 8 | **`19.56`** (`6.43×`) | **`11.82`** | **`6.53×`** | `32/32 OK` |
+
+- `PSCI v1.0 (0x10000): online=8/8 (4G+4S) fail=0 to=0`, `POLICY (8 cores): neon=1 dotprod=0 backend=aarch64-neon`.
+- `STORE: "SmolLM2-360M-Instruct-Q4_0.gguf" (229,733,280 B, crc32=0x7915076e)`, `448,698` payload sectors streamed from `system_a` → Bank 1 `0x1_1000_0000`, **`EMMC LOAD PASS: 61.8 MiB/s (3,540 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=32 dim=960 load=161,631 us`.
+- Generated text (32 tokens): `"Once upon a time, in a land far, far away, there was a magical kingdom called Everia. In Everia, there lived a brave and noble knight named Sir Val"`.
+- `HEAP: peak_live=14,838,715 B peak_blk=16,326,240 B`, `RECLAIM: base=3,291,019 after1=3,291,019 after2=3,291,019 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.

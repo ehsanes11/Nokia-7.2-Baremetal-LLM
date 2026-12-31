@@ -2,13 +2,29 @@
 
 Freestanding `#![no_std]` AArch64 Rust LLM inference runtime running directly on **physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660)** hardware — zero Linux kernel, zero Android userspace, zero GIC/IRQ/clock/PMIC driver hacks.
 
-> **Status: WORKING ON PHYSICAL SILICON — 8-CORE BARE-METAL SMP LLM FROM INTERNAL eMMC (2026-12-31).** All 5 Nokia 7.2 hardware gates are closed and verified directly on physical SDM660 silicon. `platform/nokia-llm` boots directly on Nokia 7.2 (`boot_b` and RAM-only `fastboot boot`), brings up **all 8/8 Kryo 260 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, enables XPU-safe EL1 identity MMU + I/D-caches, renders live text directly onto the `1080×2340` continuous-splash framebuffer (`0x9d40_0000`, `Xrgb8888`, `stride=4320`), reads multi-100-MiB GGUF weights from internal eMMC (`/soc/sdhci@c0c4000`) via read-only 64-bit ADMA2 at **`61.7 MiB/s`**, and runs:
-> - **`SmolLM2-135M-Instruct-Q4_0.gguf` (`91.89 MiB`, 30 layers, `dim=576`, loaded from eMMC `system_a`)** at **`32.31 tok/s` decode (`6.34×`)** and **`54.69 tok/s` prefill (`6.19×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
-> - **`stories15M-q4_0.gguf` (`19.08 MiB`, 6 layers, `dim=288`, zero-copy initrd)** at **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** (`64/64 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
+> **Status: WORKING ON PHYSICAL SILICON — 8-CORE BARE-METAL SMP LLM FROM INTERNAL eMMC (2026-12-31).** All 5 Nokia 7.2 hardware gates are closed and verified directly on physical SDM660 silicon. `platform/nokia-llm` boots directly on Nokia 7.2 (`boot_b` and RAM-only `fastboot boot`), brings up **all 8/8 Kryo 260 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, enables XPU-safe EL1 identity MMU + I/D-caches, renders live text directly onto the `1080×2340` continuous-splash framebuffer (`0x9d40_0000`, `Xrgb8888`, `stride=4320`), reads multi-100-MiB GGUF weights from internal eMMC (`/soc/sdhci@c0c4000`) via read-only 64-bit ADMA2 at **`61.8 MiB/s`**, and runs:
+> - **`SmolLM2-360M-Instruct-Q4_0.gguf` (`219.09 MiB`, 32 layers, `dim=960`, loaded from eMMC `system_a`)** at **`11.82 tok/s` decode (`6.53×`)** and **`19.56 tok/s` prefill (`6.43×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
+> - **`SmolLM2-135M-Instruct-Q4_0.gguf` (`87.64 MiB`, 30 layers, `dim=576`, loaded from eMMC `system_a`)** at **`32.31 tok/s` decode (`6.34×`)** and **`54.69 tok/s` prefill (`6.19×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
+> - **`stories15M-q4_0.gguf` (`18.19 MiB`, 6 layers, `dim=288`, zero-copy initrd)** at **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** (`64/64 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
 
 ## Verified Physical Nokia 7.2 Results
 
-### 1. `SmolLM2-135M-Instruct-Q4_0.gguf` (32 tokens, loaded from internal eMMC `system_a` via 64-bit ADMA2)
+### 1. `SmolLM2-360M-Instruct-Q4_0.gguf` (32 tokens, loaded from internal eMMC `system_a` via 64-bit ADMA2)
+
+Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_EL0 = 19.2 MHz`, EL1 MMU+caches ON, `aarch64-neon`, 128 MiB Bank 1 heap at `0x1_0000_0000`, secondary stacks at `0x1_0800_0000`, model buffer in Bank 1 `0x1_1000_0000`, booted directly from `boot_b`, commit `e4bb14e`):
+
+| Configuration | Online Cores | Prefill (`tok/s`) | Decode (`tok/s`) | Decode Scaling | Token Parity |
+|---|---:|---:|---:|---:|---|
+| `1x Silver` (primary boot core) | 1 | `3.04` | `1.81` | `1.00×` | Baseline (32/32) |
+| `1x Gold` (single Gold core) | 1 | `2.42` | `1.79` | `0.98×` | `32/32 OK` |
+| `4x Gold L2` (same-cluster Gold only) | 4 | `9.46` | `6.46` | `3.56×` | `32/32 OK` |
+| `ALL cores` (4 Gold + 4 Silver) | 8 | **`19.56`** (`6.43×`) | **`11.82`** | **`6.53×`** | `32/32 OK` |
+
+- **Bare-metal eMMC 64-bit ADMA2 load:** `448,698` payload sectors (`229,733,280 B`, `crc32=0x7915076e`) streamed from `system_a` into Bank 1 (`0x1_1000_0000`) at **`61.8 MiB/s` (`3,540 ms`, `CRC32=OK`)**; `MODEL: vocab=49152 layers=32 dim=960 load=161,631 us`.
+- **Sample bare-metal generation (32 tokens):** `"Once upon a time, in a land far, far away, there was a magical kingdom called Everia. In Everia, there lived a brave and noble knight named Sir Val"`
+- **Memory & zero-leak integrity:** `peak_live=14,838,715 B`, `peak_blk=16,326,240 B`, `RECLAIM: base=3,291,019 → after1=3,291,019 → after2=3,291,019` (`free_blks=1`, `ok=true`), `SMP TOKEN PARITY (32/32): PASS`.
+
+### 2. `SmolLM2-135M-Instruct-Q4_0.gguf` (32 tokens, loaded from internal eMMC `system_a` via 64-bit ADMA2)
 
 Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_EL0 = 19.2 MHz`, EL1 MMU+caches ON, `aarch64-neon`, 128 MiB Bank 1 heap at `0x1_0000_0000`, secondary stacks at `0x1_0800_0000`, model buffer in Bank 1 `>= 0x1_1000_0000`, booted directly from `boot_b`, commit `2cbac6a`):
 
@@ -22,7 +38,7 @@ Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_
 - **Bare-metal eMMC 64-bit ADMA2 load:** `SDHCI @ 0xc0c4000` (`ver=0x6b02`, `pwr=0x0b`, `clk=0x0007`, `hostctl=0x38` 8-bit HS200 + 64-bit ADMA2, `CQE` off) parsed live GPT (`EFI PART`, 68 entries, `system_a = LBA 524,288..6,815,743`, 3072 MiB) and streamed `91,893,088 B` (`SmolLM2-135M-Instruct-Q4_0.gguf`, `crc32=0x4603f43d`) into Bank 1 at **`61.7 MiB/s` (`1,419 ms`, `CRC32=OK`)**; `MODEL: vocab=49152 layers=30 dim=576 load=161,287 us`.
 - **Memory & zero-leak integrity:** `peak_live=9,901,051 B`, `peak_blk=11,388,432 B`, `RECLAIM: base=3,179,467 → after1=3,179,467 → after2=3,179,467` (`free_blks=1`, `ok=true`), **`18.3×` faster** than QEMU `virt` emulation (`1.77 tok/s`).
 
-### 2. `stories15M-q4_0.gguf` (64 tokens, zero-copy initrd)
+### 3. `stories15M-q4_0.gguf` (64 tokens, zero-copy initrd)
 
 Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_EL0 = 19.2 MHz`, EL1 MMU+caches ON, `aarch64-neon`, zero-copy GGUF initrd at `0x8340_0000..0x8463_18e0`, 64 MiB Bank 1 heap at `0x1_0000_0000`, secondary stacks at `0x1_0400_0000`, booted directly from `boot_b`, commit `baa66df`):
 

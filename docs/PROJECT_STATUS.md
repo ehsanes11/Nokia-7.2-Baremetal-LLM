@@ -1,14 +1,14 @@
 # Project status
 
-**Current phase:** **END-TO-END 8-CORE BARE-METAL SMP LLM FROM INTERNAL eMMC VERIFIED ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` (`2cbac6a`) booted directly from `boot_b`, read live GPT + `91.89 MiB` `SmolLM2-135M-Instruct-Q4_0.gguf` from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2) at **`61.7 MiB/s` (`1,419 ms`, `CRC32=OK`)**, brought up **all 8/8 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, and achieved **`32.31 tok/s` decode (`6.34×`)** and **`54.69 tok/s` prefill (`6.19×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation) — alongside **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** on `stories15M-q4_0.gguf`
+**Current phase:** **RELEASE-READY — 8-CORE BARE-METAL SMP LLM FROM INTERNAL eMMC VERIFIED UP TO `SmolLM2-360M` ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` booted directly from `boot_b`, read live GPT + `229.7 MB` `SmolLM2-360M-Instruct-Q4_0.gguf` from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2) at **`61.8 MiB/s` (`3,540 ms`, `CRC32=OK`)**, brought up **all 8/8 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, and achieved **`11.82 tok/s` decode (`6.53×`)** and **`19.56 tok/s` prefill (`6.43×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation) — alongside **`SmolLM2-135M-Instruct-Q4_0.gguf` (`54.69 / 32.31 tok/s`, `6.34×`)** and **`stories15M-q4_0.gguf` (`801.15 / 278.90 tok/s`, `5.42×`)**
 
-**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) on both `stories15M-q4_0.gguf` (`801.15 / 278.90 tok/s`) and `SmolLM2-135M-Instruct-Q4_0.gguf` loaded directly from internal eMMC (`54.69 / 32.31 tok/s`, `6.34×` decode speedup)**
+**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) across `stories15M-q4_0` (`801.15 / 278.90 tok/s`), `SmolLM2-135M-Instruct-Q4_0` from eMMC (`54.69 / 32.31 tok/s`, `6.34×`), and `SmolLM2-360M-Instruct-Q4_0` from eMMC (`19.56 / 11.82 tok/s`, `6.53×`)**
 
 **Last updated:** 2026-12-31
 
 ## Completed work
 
-- Located the private project checkout at `/home/tala/Nokia-7.2-Baremetal-LLM-repo`; branch `main`, remote `origin` is the requested GitHub repository.
+- Located the project checkout at `<repo-root>`; branch `main`, remote `origin` is the configured GitHub repository.
 - Preserved the pre-existing modified and untracked local documentation.
 - Collected read-only Nokia 7.2 Android properties, kernel/CPU/memory information and exported Device Tree data. No root, Fastboot, reboot, or write operations were used.
 - Confirmed Android reports release 14 / SDK 34 / LineageOS 21, while system fingerprints identify Android 11 and vendor/boot/ODM fingerprints identify Android 10.
@@ -93,10 +93,19 @@
       - `4x Gold L2 (4c)`: prefill `27.74 tok/s`, decode **`17.96 tok/s` (`3.52×`)**, `match=OK`.
       - `ALL cores (8c)`: prefill **`54.69 tok/s` (`6.19×`)**, decode **`32.31 tok/s` (`6.34×`)**, `match=OK`.
     - Integrity: `HEAP: peak_live=9,901,051 B peak_blk=11,388,432 B`, `RECLAIM: base=3,179,467 after1=3,179,467 after2=3,179,467 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+- **Executed bare-metal eMMC large-model inference on `SmolLM2-360M-Instruct-Q4_0.gguf` (`229,733,280 B`, 32 layers, `dim=960`) across all 8/8 cores on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`, commit `e4bb14e`):**
+  - **eMMC 64-bit ADMA2 load:** `448,698` payload sectors from `system_a` → Bank 1 `0x1_1000_0000`, `crc32=0x7915076e`, **`EMMC LOAD PASS: 61.8 MiB/s (3,540 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=32 dim=960 load=161,631 us`.
+  - **4-way 32-token SMP benchmark (`online=8/8 4G+4S`, `neon=1 dotprod=0 backend=aarch64-neon`):**
+    - `1x Silver (1c)`: prefill `3.04 tok/s`, decode `1.81 tok/s` (`1.00×`), `match=OK`.
+    - `1x Gold (1c)`: prefill `2.42 tok/s`, decode `1.79 tok/s` (`0.98×`), `match=OK`.
+    - `4x Gold L2 (4c)`: prefill `9.46 tok/s`, decode **`6.46 tok/s` (`3.56×`)**, `match=OK`.
+    - `ALL cores (8c)`: prefill **`19.56 tok/s` (`6.43×`)**, decode **`11.82 tok/s` (`6.53×`)**, `match=OK`.
+  - **Generated text (32 tokens):** `"Once upon a time, in a land far, far away, there was a magical kingdom called Everia. In Everia, there lived a brave and noble knight named Sir Val"`
+  - **Integrity:** `HEAP: peak_live=14,838,715 B peak_blk=16,326,240 B`, `RECLAIM: base=3,291,019 after1=3,291,019 after2=3,291,019 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
 
 ## Active work
 
-- Explore larger open-weight models inside the verified 3,072 MiB `system_a` eMMC store and ~3.96 GiB Bank 1 DRAM (e.g., 360M–1.5B Q4_0 GGUF models, interactive prompt input / USB/touch/UART console, and further NEON matvec optimization).
+- Explore larger open-weight models inside the verified 3,072 MiB `system_a` eMMC store and ~3.96 GiB Bank 1 DRAM (e.g., 0.5B–1.5B Q4_0 GGUF models, interactive prompt input / USB/touch/UART console, and further NEON matvec optimization).
 
 ## Test and validation results
 

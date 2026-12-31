@@ -2,11 +2,11 @@
 
 ## Repository and access context
 
-- Checkout: `/home/tala/Nokia-7.2-Baremetal-LLM-repo`
+- Checkout: `<repo-root>`
 - Remote: `https://github.com/ehsanes11/Nokia-7.2-Baremetal-LLM.git`
 - Branch: `main`, tracking `origin/main`
 - Worktree was clean before these Phase 0 documentation changes.
-- The earlier generated local artifacts at `/home/tala/Nokia-7.2-Baremetal-LLM` were preserved unchanged; that directory is not the Git checkout.
+- Earlier generated local artifacts under `$HOME/Nokia-7.2-Baremetal-LLM` were preserved unchanged; that directory is not the Git checkout.
 - Host-context ADB detected a Nokia 7.2, device codename `DDV_sprout`. Its serial is intentionally redacted in the log.
 - All handset operations in this capture were reads through the Android shell (uid 2000). No root command, Fastboot mode transition, reboot, or write was attempted.
 
@@ -52,7 +52,7 @@ Phase 0 is not complete for the actual board identity or full DT validation. Res
 
 At the start of this pass, the repository was on `main`, tracking `origin/main`. Existing local changes were present in `docs/bootloader.md`, `docs/device-tree.md`, and `docs/hardware.md`, plus the untracked Phase 0 report and log. They were preserved. The origin URL remained `https://github.com/ehsanes11/Nokia-7.2-Baremetal-LLM.git`.
 
-A read-only search of the checkout and `/home/tala` found no `.dtb`, `.dts`, or `.dtsi` files. The four candidate DTB details below therefore come from the existing static-analysis record in `docs/bootloader.md`, not a fresh inspection of candidate binaries. No firmware, APK, or ZIP was extracted or executed.
+A read-only search of the checkout and `$HOME` found no `.dtb`, `.dts`, or `.dtsi` files. The four candidate DTB details below therefore come from the existing static-analysis record in `docs/bootloader.md`, not a fresh inspection of candidate binaries. No firmware, APK, or ZIP was extracted or executed.
 
 ### Live selector comparison
 

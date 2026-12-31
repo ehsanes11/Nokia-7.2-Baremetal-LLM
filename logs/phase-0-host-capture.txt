@@ -1,19 +1,19 @@
 Phase 0 sanitized host/device capture
 Collection date: 2026-12-29 UTC
-Repository: /home/tala/Nokia-7.2-Baremetal-LLM-repo (main, origin/main)
+Repository: <repo-root> (main, origin/main)
 
 Privacy: handset serial, PSN, storage UUID, and their occurrences in Android boot arguments are redacted/omitted. This file contains selected exact outputs, not an unfiltered dump. No authentication material was collected.
 
 Host commands and outputs
 -------------------------
 $ hostname
-tala
+<host>
 
 $ pwd
-/home/tala
+$HOME
 
 $ uname -a
-Linux tala 6.8.0-163-generic #163-Ubuntu SMP PREEMPT_DYNAMIC Mon Dec 7 15:11:42 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+Linux <host> 6.8.0-163-generic #163-Ubuntu SMP PREEMPT_DYNAMIC Mon Dec 7 15:11:42 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 
 $ git --version
 git version 2.43.0
@@ -134,7 +134,7 @@ Phase 0.3 follow-up capture — 2026-12-29 UTC
 
 Repository pre-edit state:
 --------------------------
-Path: /home/tala/Nokia-7.2-Baremetal-LLM-repo
+Path: <repo-root>
 Branch: main
 Remote: origin https://github.com/ehsanes11/Nokia-7.2-Baremetal-LLM.git
 Existing modified paths at start: docs/bootloader.md, docs/device-tree.md, docs/hardware.md
@@ -143,7 +143,7 @@ All existing changes were preserved.
 
 Candidate-file search:
 ----------------------
-Read-only `find` searches of the checkout and `/home/tala` found no `*.dtb`, `*.dts`, or `*.dtsi` files. Static candidate values below refer to existing `docs/bootloader.md` entries dated 2026-12-24; no candidate binary was available for a fresh comparison.
+Read-only `find` searches of the checkout and `$HOME` found no `*.dtb`, `*.dts`, or `*.dtsi` files. Static candidate values below refer to existing `docs/bootloader.md` entries dated 2026-12-24; no candidate binary was available for a fresh comparison.
 
 Fresh read-only Android output (ADB shell uid 2000):
 ----------------------------------------------------
@@ -206,6 +206,6 @@ Static selector record (from existing docs/bootloader.md, not fresh DTB files):
 -------------------------------------------------------------------------------
 DTB 1/2 MSM ID=<0x159 0>, board=<8 0>, PMIC records reported matching; live MSM ID mismatch.
 DTB 3/4 MSM ID=<0x13d 0>, board=<8 0>, PMIC records reported matching; all recorded live selectors match.
-Local candidate DTB/DTS files: none found under checkout or /home/tala.
+Local candidate DTB/DTS files: none found under checkout or $HOME.
 
 No serials, PSNs, storage UUIDs, raw boot arguments, or authentication data are included. No root command or device write was used.

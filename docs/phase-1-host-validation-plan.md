@@ -56,7 +56,7 @@ Measured in the current Ubuntu environment:
 
 - Architecture: `x86_64`; kernel `6.8.0-163-generic`; 8 logical CPUs.
 - Memory: 15 GiB total, about 14 GiB available at inspection; 4 GiB swap, unused.
-- Filesystem containing `/home/tala`: 98 GiB total, 13 GiB used, 80 GiB available.
+- Filesystem containing `$HOME`: 98 GiB total, 13 GiB used, 80 GiB available.
 - Existing Nokia project checkout: approximately 484 KiB. Read-only upstream snapshot: 91 MiB.
 - Present: Python 3, Git, GitHub CLI, and ADB.
 - At the original inventory, Rust, QEMU, GCC, Clang, Make, CMake, dtc, and pkg-config were not on `PATH`. This was superseded by the resumed validation host check, which found Rust 1.94.0, `/usr/bin/cc`, GCC, and QEMU. Current exact state should be rechecked before future builds; do not infer package installation provenance from command availability.
@@ -107,7 +107,7 @@ The Rust toolchain is installed and the model-free host tests, synthetic inferen
 
 ## 2026-12-29 setup and validation attempt
 
-The user authorized Rust 1.94.0, `rustfmt`, `clippy`, `llvm-tools`, `aarch64-unknown-none`, and Ubuntu `qemu-system-arm`. Before installation, `/etc/os-release` reported Ubuntu 24.04.5 LTS and `df -h /home/tala` reported 80 GiB available. No project files were overwritten; Cargo outputs were written only in the `/tmp/baremetal.llm-upstream` reference checkout and the normal Cargo cache.
+The user authorized Rust 1.94.0, `rustfmt`, `clippy`, `llvm-tools`, `aarch64-unknown-none`, and Ubuntu `qemu-system-arm`. Before installation, `/etc/os-release` reported Ubuntu 24.04.5 LTS and `df -h "$HOME"` reported 80 GiB available. No project files were overwritten; Cargo outputs were written only in the `/tmp/baremetal.llm-upstream` reference checkout and the normal Cargo cache.
 
 ### Installation and toolchain verification
 
@@ -116,9 +116,9 @@ Commands and results:
 ```text
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
   exit 0; rustup bootstrap installed. The installer warned that host `cc` is absent.
-source /home/tala/.cargo/env && rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy --component llvm-tools --target aarch64-unknown-none
+source ~/.cargo/env && rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy --component llvm-tools --target aarch64-unknown-none
   exit 0; rustc 1.94.0 (4a4ef493e 2026-03-02), seven requested components/target artifacts installed.
-source /home/tala/.cargo/env && rustc +1.94.0 -Vv && cargo +1.94.0 -V && rustup +1.94.0 component list --installed && rustup +1.94.0 target list --installed
+source ~/.cargo/env && rustc +1.94.0 -Vv && cargo +1.94.0 -V && rustup +1.94.0 component list --installed && rustup +1.94.0 target list --installed
   exit 0; rustc 1.94.0, cargo 1.94.0 (85eff7c80 2026-01-15); rustfmt, clippy, llvm-tools, host std, and aarch64-unknown-none present.
 sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm
   exit 1 before apt ran: `sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper` and `sudo: a password is required`.
@@ -129,15 +129,15 @@ At the first setup attempt, sudo failed before apt ran and the QEMU package was 
 ### Checks and test results
 
 ```text
-source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar
+source ~/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar
   Initial sandbox attempt could not resolve index.crates.io. Retry with approved network access fetched the index, then exited 101: `linker cc not found` for backend-scalar/model-format test binaries.
-source /home/tala/.cargo/env && cargo +1.94.0 check --locked --tests -p model-format -p tokenizer -p backend-scalar
+source ~/.cargo/env && cargo +1.94.0 check --locked --tests -p model-format -p tokenizer -p backend-scalar
   exit 0; Finished `dev` profile in 1.31s. This type-checks test targets but does not execute them.
-source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs
+source ~/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs
   exit 101; Cargo attempted to compile the crate's test targets and could not link them: `linker cc not found`.
-source /home/tala/.cargo/env && cargo +1.94.0 check --locked --tests -p inference-core
+source ~/.cargo/env && cargo +1.94.0 check --locked --tests -p inference-core
   exit 0; Finished `dev` profile in 6.42s. This type-checks test code, including the synthetic test, but does not execute inference.
-source /home/tala/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none
+source ~/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none
   Initial sandbox attempt could not resolve static.crates.io. Retry with approved network access downloaded locked crates but exited 101: `generic-array` build script failed because linker `cc` was not found.
 tools/qemu-smoke.sh
   exit 2; `qemu-smoke: qemu-system-aarch64 not found`.
@@ -150,19 +150,19 @@ At the first attempt, Rust setup and compile-only checks succeeded, while test e
 The host later reported `/usr/bin/cc`, `/usr/bin/qemu-system-aarch64`, installed `gcc` 4:13.2.0-7ubuntu1, and `qemu-system-arm` 1:8.2.2+ds-0ubuntu1.20. Their installation provenance was not observable from this session. No source was modified in the upstream checkout; build artifacts remain under its `kernel/target` and workspace `target` directories.
 
 ```text
-source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar
+source ~/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar
   Completed successfully. backend-scalar: 11 passed, 1 ignored. model-format: 51 passed, 1 ignored. tokenizer: 25 passed, 0 ignored. No failures.
-source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs
+source ~/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs
   Completed successfully: 1 passed, 0 failed, 120 filtered out; the in-memory scalar inference fixture ran.
-source /home/tala/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none
+source ~/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none
   Completed successfully: `Finished dev profile` in 10.40s.
-source /home/tala/.cargo/env && RUSTUP_TOOLCHAIN=1.94.0 tools/qemu-smoke.sh
+source ~/.cargo/env && RUSTUP_TOOLCHAIN=1.94.0 tools/qemu-smoke.sh
   Kernel image built. Script failed: `qemu-system-aarch64: failed to find romfile "efi-virtio.rom"`.
 timeout 60 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a76 -smp 4 -m 2G -nographic -net none -kernel kernel/target/aarch64-unknown-none/release/bmllm-kernel.img
   Exit 0; printed `BMLLM: SELFTEST PASS`. This is a model-free QEMU virt boot with the default network disabled. It does not validate Nokia hardware.
-source /home/tala/.cargo/env && cargo +1.94.0 test --locked --workspace
+source ~/.cargo/env && cargo +1.94.0 test --locked --workspace
   Completed successfully with no reported failures. This default workspace run includes extensive host fault-injection and synthetic integration coverage. Tests marked ignored by upstream remained ignored; model, measurement-only, and internet-dependent ignored tests were not enabled.
-source /home/tala/.cargo/env && cargo +1.94.0 fmt --all -- --check
+source ~/.cargo/env && cargo +1.94.0 fmt --all -- --check
   Completed with no formatting differences.
 sudo apt-get install -y --no-install-recommends ipxe-qemu
   Exit 1 before apt ran: sudo requires an interactive password. `ipxe-qemu` remains absent.

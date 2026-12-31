@@ -59,21 +59,21 @@
 ### Host preflight
 
 - `cat /etc/os-release`: Ubuntu 24.04.5 LTS (Noble Numbat).
-- `df -h /home/tala`: 98 GiB total, 13 GiB used, 80 GiB available.
+- `df -h "$HOME"`: 98 GiB total, 13 GiB used, 80 GiB available.
 - `free -h`: 15 GiB RAM; about 14 GiB available; 4 GiB swap unused.
 - `git status --short --branch`: `main...origin/main` with pre-existing modifications/untracked documentation. All were preserved.
 
 ### Commands and outcomes
 
 - `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none` — exit 0; rustup installed. Bootstrap warned that host `cc` is missing.
-- `source /home/tala/.cargo/env && rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy --component llvm-tools --target aarch64-unknown-none` — exit 0; rustc 1.94.0 (4a4ef493e, 2026-03-02) installed.
-- `source /home/tala/.cargo/env && rustc +1.94.0 -Vv && cargo +1.94.0 -V && rustup +1.94.0 component list --installed && rustup +1.94.0 target list --installed` — exit 0; verified rustc/cargo 1.94.0, rustfmt, clippy, llvm-tools, and `aarch64-unknown-none`.
+- `source ~/.cargo/env && rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy --component llvm-tools --target aarch64-unknown-none` — exit 0; rustc 1.94.0 (4a4ef493e, 2026-03-02) installed.
+- `source ~/.cargo/env && rustc +1.94.0 -Vv && cargo +1.94.0 -V && rustup +1.94.0 component list --installed && rustup +1.94.0 target list --installed` — exit 0; verified rustc/cargo 1.94.0, rustfmt, clippy, llvm-tools, and `aarch64-unknown-none`.
 - `sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm` — exit 1 before apt ran: `sudo: a terminal is required to read the password` / `sudo: a password is required`. QEMU remains uninstalled.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar` — sandbox attempt failed to resolve crates.io; approved network retry fetched crates but exited 101 with `linker cc not found` while linking backend-scalar/model-format test binaries.
-- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --tests -p model-format -p tokenizer -p backend-scalar` — exit 0; test targets type-checked, but tests were not executed.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs` — exit 101; Cargo could not link test binaries due `linker cc not found`. Synthetic inference was not executed.
-- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --tests -p inference-core` — exit 0; test code type-checked, no test execution.
-- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none` — sandbox attempt failed to resolve static.crates.io; approved network retry fetched locked crates but exited 101 because the `generic-array` build script could not find/link `cc`.
+- `source ~/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar` — sandbox attempt failed to resolve crates.io; approved network retry fetched crates but exited 101 with `linker cc not found` while linking backend-scalar/model-format test binaries.
+- `source ~/.cargo/env && cargo +1.94.0 check --locked --tests -p model-format -p tokenizer -p backend-scalar` — exit 0; test targets type-checked, but tests were not executed.
+- `source ~/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs` — exit 101; Cargo could not link test binaries due `linker cc not found`. Synthetic inference was not executed.
+- `source ~/.cargo/env && cargo +1.94.0 check --locked --tests -p inference-core` — exit 0; test code type-checked, no test execution.
+- `source ~/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none` — sandbox attempt failed to resolve static.crates.io; approved network retry fetched locked crates but exited 101 because the `generic-array` build script could not find/link `cc`.
 - `tools/qemu-smoke.sh` — exit 2: `qemu-smoke: qemu-system-aarch64 not found`.
 
 ### Result and next
@@ -86,13 +86,13 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 
 - At session start, read `docs/PROJECT_STATUS.md` and this log, then verified repository state. The previous project changes remained present.
 - A later host check found `/usr/bin/cc`, `/usr/bin/qemu-system-aarch64`, installed `gcc` 4:13.2.0-7ubuntu1, and `qemu-system-arm` 1:8.2.2+ds-0ubuntu1.20. The current session did not install these packages; provenance is unknown.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar` completed successfully: model-format 51 passed/1 ignored, tokenizer 25 passed, scalar 11 passed/1 ignored.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs` passed 1 synthetic Qwen3.5 scalar inference test; 120 library tests were filtered.
-- `source /home/tala/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none` passed in 10.40 seconds.
-- `source /home/tala/.cargo/env && RUSTUP_TOOLCHAIN=1.94.0 tools/qemu-smoke.sh` built the image then failed because `efi-virtio.rom` was unavailable.
+- `source ~/.cargo/env && cargo +1.94.0 test --locked -p model-format -p tokenizer -p backend-scalar` completed successfully: model-format 51 passed/1 ignored, tokenizer 25 passed, scalar 11 passed/1 ignored.
+- `source ~/.cargo/env && cargo +1.94.0 test --locked -p inference-core synthetic_model_loads_and_runs` passed 1 synthetic Qwen3.5 scalar inference test; 120 library tests were filtered.
+- `source ~/.cargo/env && cargo +1.94.0 check --locked --manifest-path kernel/Cargo.toml --target aarch64-unknown-none` passed in 10.40 seconds.
+- `source ~/.cargo/env && RUSTUP_TOOLCHAIN=1.94.0 tools/qemu-smoke.sh` built the image then failed because `efi-virtio.rom` was unavailable.
 - `timeout 60 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a76 -smp 4 -m 2G -nographic -net none -kernel kernel/target/aarch64-unknown-none/release/bmllm-kernel.img` exited 0 and printed `BMLLM: SELFTEST PASS`. This is QEMU virt evidence only.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --locked --workspace` completed without reported failures. It ran extensive synthetic and fault-injection tests. Model-dependent, measurement-only, and internet-dependent tests marked ignored by upstream remained ignored.
-- `source /home/tala/.cargo/env && cargo +1.94.0 fmt --all -- --check` completed with no formatting differences.
+- `source ~/.cargo/env && cargo +1.94.0 test --locked --workspace` completed without reported failures. It ran extensive synthetic and fault-injection tests. Model-dependent, measurement-only, and internet-dependent tests marked ignored by upstream remained ignored.
+- `source ~/.cargo/env && cargo +1.94.0 fmt --all -- --check` completed with no formatting differences.
 - `sudo apt-get install -y --no-install-recommends ipxe-qemu` failed before apt ran because sudo required an interactive password. The direct no-network QEMU smoke passed, so this package is only needed for the unmodified upstream wrapper's default network setup.
 - No model weights were downloaded. No ADB or phone command was used.
 
@@ -139,10 +139,10 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 
 ### Tests and exact results
 
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --workspace --offline` passed: 23 unit tests (11 boot contract, 7 FDT parser/integration, 5 feature policy), zero failures; doc-tests passed with zero tests.
+- `source ~/.cargo/env && cargo +1.94.0 test --workspace --offline` passed: 23 unit tests (11 boot contract, 7 FDT parser/integration, 5 feature policy), zero failures; doc-tests passed with zero tests.
 - `bash scripts/validate-portable-crates.sh` passed. The script ran `cargo +1.94.0 fmt --all -- --check`, the locked/offline workspace tests, locked/offline workspace Clippy with `-D warnings`, and locked/offline workspace `cargo check --target aarch64-unknown-none`.
-- `source /home/tala/.cargo/env && cargo +1.94.0 build --workspace --release --locked --offline` passed (optimized host libraries).
-- `source /home/tala/.cargo/env && cargo +1.94.0 build --workspace --release --target aarch64-unknown-none --locked --offline` passed (optimized AArch64 bare-target libraries).
+- `source ~/.cargo/env && cargo +1.94.0 build --workspace --release --locked --offline` passed (optimized host libraries).
+- `source ~/.cargo/env && cargo +1.94.0 build --workspace --release --target aarch64-unknown-none --locked --offline` passed (optimized AArch64 bare-target libraries).
 - `bash -n scripts/validate-portable-crates.sh` passed.
 - During development the first FDT compile found missing test `std`, a fixture lifetime issue, and an inferred field type; these were corrected. Initial synthetic parser failures exposed incorrect test string-table offsets; the fixture was corrected. Clippy's modulo warning was fixed. One feature-policy test expected the wrong AdvSIMD value for a neighboring bit; the test input was corrected. All checks pass in the final consolidated run.
 - No device FDT was read, no phone write or configuration change was attempted, and no model was downloaded. These host/synthetic results do not establish DDV boot compatibility or inference execution.
@@ -166,9 +166,9 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 
 ### Validation
 
-- `source /home/tala/.cargo/env && cargo +1.94.0 test -p fdt-memory-map --offline`: an initial malformed test fixture used the wrong inherited size-cell width; after correction, 13 tests passed.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test -p portable-runtime --offline`: passed 5 tests, including full-capacity release coalescing and parser-to-allocator integration.
-- `source /home/tala/.cargo/env && cargo +1.94.0 test --workspace --offline`: passed 34 unit tests across four crates, zero failures.
+- `source ~/.cargo/env && cargo +1.94.0 test -p fdt-memory-map --offline`: an initial malformed test fixture used the wrong inherited size-cell width; after correction, 13 tests passed.
+- `source ~/.cargo/env && cargo +1.94.0 test -p portable-runtime --offline`: passed 5 tests, including full-capacity release coalescing and parser-to-allocator integration.
+- `source ~/.cargo/env && cargo +1.94.0 test --workspace --offline`: passed 34 unit tests across four crates, zero failures.
 - `cargo +1.94.0 fmt --all` applied formatting. Full Clippy, AArch64 checks, QEMU integration, and inference integration remain pending after later implementation stages.
 
 ### Remaining
@@ -375,3 +375,23 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
     - `4x Gold L2  (4c)`: `pf=27.74 dec=17.96 tok/s (3.52x) match=OK`
     - `ALL cores   (8c)`: **`pf=54.69 (6.19x) dec=32.31 tok/s (6.34x) match=OK`**
   - `HEAP: peak_live=9901051 B peak_blk=11388432 B`, `RECLAIM: base=3179467 after1=3179467 after2=3179467 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
+
+## 2026-12-31 — `SmolLM2-360M-Instruct-Q4_0.gguf` verified on physical Nokia 7.2 (`11.82 tok/s`, `6.53×`) & public release finalization
+
+### Verified Directly on Physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b` + `system_a` eMMC, commit `e4bb14e`)
+
+- **Model & eMMC 64-bit ADMA2 load:** `SmolLM2-360M-Instruct-Q4_0.gguf` (`229,733,280 B`, `crc32=0x7915076e`, `vocab=49152`, `layers=32`, `dim=960`, `load=161,631 us`), `448,698` payload sectors streamed from `system_a` → Bank 1 `0x1_1000_0000`, **`EMMC LOAD PASS: 61.8 MiB/s (3,540 ms), CRC32=OK`**.
+- **4-way 32-token SMP benchmark (`online=8/8 4G+4S`, `neon=1 dotprod=0 backend=aarch64-neon`):**
+  - `1x Silver   (1c)`: `pf= 3.04 dec= 1.81 tok/s (1.00x) match=OK`
+  - `1x Gold     (1c)`: `pf= 2.42 dec= 1.79 tok/s (0.98x) match=OK`
+  - `4x Gold L2  (4c)`: `pf= 9.46 dec= 6.46 tok/s (3.56x) match=OK`
+  - `ALL cores   (8c)`: **`pf=19.56 (6.43x) dec=11.82 tok/s (6.53x) match=OK`**
+- **Generated text (32 tokens):** `"Once upon a time, in a land far, far away, there was a magical kingdom called Everia. In Everia, there lived a brave and noble knight named Sir Val"`.
+- **Integrity:** `HEAP: peak_live=14,838,715 B peak_blk=16,326,240 B`, `RECLAIM: base=3,291,019 after1=3,291,019 after2=3,291,019 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
+### Pre-Release Cleanup
+
+- Restored the complete standard MIT License text in root `LICENSE` (keeping `vendor/baremetal-llm-core/LICENSE` Apache-2.0 untouched).
+- Scrubbed local absolute user paths across tracked docs/logs (`<repo-root>` / `$HOME` / `~/.cargo/env`) and verified zero remaining local user path or device serial hits in tracked files.
+- Tagged release `v0.1.0-nokia72-smp`.

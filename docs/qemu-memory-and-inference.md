@@ -41,7 +41,7 @@
 ## Reproduction
 
 ```sh
-source /home/tala/.cargo/env
+source ~/.cargo/env
 bash scripts/generate-synthetic-model-fixture.sh
 bash scripts/qemu-memory-smoke.sh
 ```
