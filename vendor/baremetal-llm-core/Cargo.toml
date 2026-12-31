@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/inference-core",
+    "crates/model-format",
+    "crates/tokenizer",
+    "crates/compute",
+    "crates/backend-api",
+    "crates/exec-graph",
+    "crates/paged-weights",
+    "crates/platform-api",
+    "crates/telemetry",
+    "crates/storage-api",
+    "backends/scalar",
+    "backends/aarch64",
+    "backends/mock-accel",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/quanliew28/baremetal.llm"
+
+[workspace.dependencies]
+platform-api = { path = "crates/platform-api" }
+compute = { path = "crates/compute" }
+backend-api = { path = "crates/backend-api" }
+exec-graph = { path = "crates/exec-graph" }
+model-format = { path = "crates/model-format" }
+tokenizer = { path = "crates/tokenizer" }
+inference-core = { path = "crates/inference-core" }
+backend-scalar = { path = "backends/scalar" }
+backend-aarch64 = { path = "backends/aarch64" }
+mock-accel = { path = "backends/mock-accel" }
+telemetry = { path = "crates/telemetry" }
+paged-weights = { path = "crates/paged-weights" }
+
+[workspace.lints.rust]
+unknown_lints = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+chunks_exact_to_as_chunks = "allow"
+collapsible_match = "allow"
+needless_range_loop = "allow"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+debug = 1
+
+[profile.dev]
+panic = "abort"
