@@ -707,17 +707,22 @@ fn load_model_from_emmc_bank1<'a>(
     // mapped Normal WB-WA upper Bank 1, disjoint from heap and stacks.
     let dst = unsafe { core::slice::from_raw_parts_mut(model_base as *mut u8, padded_len) };
     let t0 = read_cntvct_el0();
-    // Stream in 16 MiB progress chunks (32768 sectors each) via PIO CMD18+CMD12.
-    let step_sectors = 32768usize;
+    // Stream via 64-bit ADMA2 CMD18+CMD12; use 32 MiB progress steps for >128 MiB models
+    // so the entire boot header, eMMC load, 4-way benchmark, and generated text fit on one screen.
     let total_sec_usize = total_sectors as usize;
+    let step_sectors = if total_sec_usize > 262_144 {
+        65_536usize
+    } else {
+        32_768usize
+    };
     let mut done_sec = 0usize;
     while done_sec < total_sec_usize {
         let chunk_sec = (total_sec_usize - done_sec).min(step_sectors);
         let lba = sys_a.first_lba + 1 + (done_sec as u64);
         let slice = &mut dst[done_sec * SECTOR_BYTES..(done_sec + chunk_sec) * SECTOR_BYTES];
         if let Err(e) = sdhci.read_sectors(lba, slice) {
-            writeln!(console, "CMD18 err at lba={lba}: {e:?}").ok();
-            fail(console, "PIO eMMC read failed");
+            writeln!(console, "CMD18 err at lba={lba}: {e:x?}").ok();
+            fail(console, "ADMA2 eMMC read failed");
         }
         done_sec += chunk_sec;
         writeln!(
