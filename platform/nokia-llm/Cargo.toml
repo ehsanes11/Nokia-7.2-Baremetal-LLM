@@ -13,8 +13,10 @@ baremetal = []
 emmc-gpt-probe = ["baremetal"]
 # Stage B: load verified BMLLMGGF GGUF payload from system_a into upper Bank 1 and run 8-core benchmark.
 emmc-model-loader = ["baremetal"]
-# Touch Stage A: safe GCC + TLMM + BLSP1 QUP4 SPI4 probe for FocalTech FT8719 + keyboard UI preview.
+# Touch Stage A/B: GCC + TLMM + BLSP1 QUP4 SPI4 probe + FT8719 PRAM interactive keyboard.
 touch-probe = ["baremetal"]
+# Touch Stage C: Full standalone bare-metal AI pocket chat (8-core PSCI 1.0 SMP + eMMC SmolLM2 + FT8719 keyboard + dark chat UI).
+ai-chat = ["baremetal"]
 
 [lib]
 name = "nokia_llm"

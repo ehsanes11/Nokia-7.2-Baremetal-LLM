@@ -13,6 +13,7 @@
 //!   discovered dynamically from the live `x0` FDT.
 //! - Internal eMMC: `/soc/sdhci@c0c4000` (`sdhc1`, `qcom,sdhci-msm-v5`, `hc_mem = 0x0c0c_4000`).
 
+pub mod chat_ui;
 pub mod fdt_smp;
 pub mod ft8719;
 pub mod gpt;
