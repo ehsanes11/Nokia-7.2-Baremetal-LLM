@@ -805,6 +805,44 @@ fn fill_rect(fb: &mut [u8], x0: usize, y0: usize, w: usize, h: usize, rgb: [u8; 
 }
 
 #[cfg(feature = "touch-probe")]
+#[allow(clippy::too_many_arguments)]
+fn draw_label_centered(
+    fb: &mut [u8],
+    rx: usize,
+    ry: usize,
+    rw: usize,
+    rh: usize,
+    label: &str,
+    scale: usize,
+    fg: [u8; 4],
+) {
+    use fb_console::font8x16::{glyph_rows, GLYPH_HEIGHT, GLYPH_WIDTH};
+    let gw = GLYPH_WIDTH * scale;
+    let gh = GLYPH_HEIGHT * scale;
+    let text_w = label.len() * gw;
+    let start_x = rx + rw.saturating_sub(text_w) / 2;
+    let start_y = ry + rh.saturating_sub(gh) / 2;
+    for (ci, ch) in label.bytes().enumerate() {
+        let rows = glyph_rows(ch);
+        let gx = start_x + ci * gw;
+        for (ry_i, &bits) in rows.iter().enumerate() {
+            for bit in 0..GLYPH_WIDTH {
+                if (bits & (0x80 >> bit)) != 0 {
+                    fill_rect(
+                        fb,
+                        gx + bit * scale,
+                        start_y + ry_i * scale,
+                        scale,
+                        scale,
+                        fg,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "touch-probe")]
 fn draw_keyboard_preview() {
     // SAFETY: Verified Nokia 7.2 continuous-splash Normal-NC framebuffer (`0x9d40_0000`).
     let fb = unsafe { core::slice::from_raw_parts_mut(NOKIA_FB_BASE as *mut u8, FB_BYTES) };
@@ -814,6 +852,8 @@ fn draw_keyboard_preview() {
     let key_border = [0x88, 0x70, 0x50, 0xFF];
     let send_fill = [0x40, 0x90, 0x20, 0xFF];
     let bar_fill = [0x24, 0x22, 0x20, 0xFF];
+    let text_fg = [0xF5, 0xF5, 0xF5, 0xFF];
+    let hint_fg = [0xA0, 0xA0, 0xA0, 0xFF];
 
     let kb_top = 1580usize;
     fill_rect(
@@ -825,18 +865,36 @@ fn draw_keyboard_preview() {
         bg,
     );
     // Input bar + SEND button mockup above keyboard
-    fill_rect(fb, 20, kb_top - 96, 820, 76, bar_fill);
+    fill_rect(fb, 20, kb_top - 96, 820, 76, key_border);
+    fill_rect(fb, 22, kb_top - 94, 816, 72, bar_fill);
+    draw_label_centered(
+        fb,
+        22,
+        kb_top - 94,
+        816,
+        72,
+        "Type prompt to SmolLM2...",
+        2,
+        hint_fg,
+    );
     fill_rect(fb, 860, kb_top - 96, 200, 76, send_fill);
+    draw_label_centered(fb, 860, kb_top - 96, 200, 76, "SEND", 3, text_fg);
 
-    // 4-row QWERTY visual preview (10 / 9 / 9 / 4 keys)
-    let row_counts = [10usize, 9, 9, 4];
-    for (r, &cols) in row_counts.iter().enumerate() {
+    // 4-row QWERTY keyboard with crisp 3x bitmap labels
+    let rows: [&[&str]; 4] = [
+        &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+        &["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+        &["Z", "X", "C", "V", "B", "N", "M", "DEL"],
+        &["123", "SPACE", ".", "SEND"],
+    ];
+    for (r, keys) in rows.iter().enumerate() {
+        let cols = keys.len();
         let y = kb_top + r * 170;
         let pad = 10usize;
         let total_pad = pad * (cols + 1);
         let key_w = (FB_WIDTH - total_pad) / cols;
         let key_h = 150usize;
-        for c in 0..cols {
+        for (c, &label) in keys.iter().enumerate() {
             let x = pad + c * (key_w + pad);
             let fill = if r == 3 && c == 3 {
                 send_fill
@@ -845,6 +903,17 @@ fn draw_keyboard_preview() {
             };
             fill_rect(fb, x, y, key_w, key_h, key_border);
             fill_rect(fb, x + 3, y + 3, key_w - 6, key_h - 6, fill);
+            let scale = if label.len() > 3 { 2 } else { 3 };
+            draw_label_centered(
+                fb,
+                x + 3,
+                y + 3,
+                key_w - 6,
+                key_h - 6,
+                label,
+                scale,
+                text_fg,
+            );
         }
     }
     flush_fb_barrier();
@@ -883,7 +952,7 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
     flush_fb_barrier();
 
     // SAFETY: All 10 verified GCC/TLMM/QUP4 4 KiB pages are mapped Device-nGnRnE.
-    let (spi, hw_ver) = match unsafe { QupSpi4Touch::init(cntfrq_hz) } {
+    let (spi, qdiag) = match unsafe { QupSpi4Touch::init(cntfrq_hz) } {
         Ok(v) => v,
         Err(e) => {
             writeln!(console, "QUP4 init err: {e:x?}").ok();
@@ -891,11 +960,33 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
             fail(console, "QUP4 SPI4 init failed");
         }
     };
+    // SAFETY: Verified GCC + TLMM NORTH pages are mapped Device-nGnRnE.
+    let gcc_post = unsafe { QupSpi4Touch::peek_gcc() };
+    let tlmm_post = unsafe { QupSpi4Touch::peek_tlmm() };
     writeln!(
         console,
-        "QUP4 @ 0xc178000: hw_ver={:#010x} irq67_high={}",
-        hw_ver,
-        u8::from(spi.irq_pin_high())
+        "GCC post: ahb={:#010x} spi={:#010x} cmd={:#010x} cfg={:#x}",
+        gcc_post.blsp1_ahb_cbcr,
+        gcc_post.qup4_spi_cbcr,
+        gcc_post.qup4_spi_cmd_rcgr,
+        gcc_post.qup4_spi_cfg_rcgr
+    )
+    .ok();
+    writeln!(
+        console,
+        "TLMM pst: g12..15={:#x}/{:#x}/{:#x}/{:#x} r66={:#x} i67={:#x}",
+        tlmm_post.gpio12_cfg,
+        tlmm_post.gpio13_cfg,
+        tlmm_post.gpio14_cfg,
+        tlmm_post.gpio15_cfg,
+        tlmm_post.gpio66_cfg,
+        tlmm_post.gpio67_cfg
+    )
+    .ok();
+    writeln!(
+        console,
+        "QUP4 @ 0xc178000: ver={:#010x} st={:#x} op={:#x} qe={:#x} se={:#x}",
+        qdiag.hw_ver, qdiag.state, qdiag.operational, qdiag.qup_err, qdiag.spi_err
     )
     .ok();
     flush_fb_barrier();
@@ -905,10 +996,11 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
         Ok(st) => {
             writeln!(
                 console,
-                "PRE-RESET STATUS: {:#04x} (fw_idle={} rom_idle={})",
+                "PRE-RESET STATUS: {:#04x} (fw_idle={} rom_idle={} irq67={})",
                 st,
                 u8::from(status_is_idle(st, true)),
-                u8::from(status_is_idle(st, false))
+                u8::from(status_is_idle(st, false)),
+                u8::from(spi.irq_pin_high())
             )
             .ok();
             if status_is_idle(st, true) {
@@ -965,7 +1057,13 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
         }
         Err(e) => {
             console.set_colors(Color::AMBER, Color::BLACK);
-            writeln!(console, "FT8719 boot_id err: {e:x?}").ok();
+            let qafter = spi.diag();
+            writeln!(
+                console,
+                "FT8719 boot_id err: {e:x?} (op={:#x} qe={:#x} se={:#x})",
+                qafter.operational, qafter.qup_err, qafter.spi_err
+            )
+            .ok();
         }
     }
     console.set_colors(Color::WHITE, Color::BLACK);

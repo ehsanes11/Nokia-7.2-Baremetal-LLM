@@ -2,12 +2,14 @@
 //! `qcom,spi-qup-v2` FIFO SPI Mode 1 controller driver for Nokia 7.2's
 //! FocalTech FT8719 touchscreen (`/soc/spi@c178000`).
 //!
-//! Every physical address and register offset is verified directly against:
+//! Every physical address, register offset, and FIFO shift convention is
+//! verified directly against:
 //! - Nokia 7.2 SDM660 DTB (`tmp/nokia-appended.dtb`): `/soc/spi@c178000`,
 //!   `/soc/pinctrl@03000000`, `/soc/clock-controller@100000`
-//! - Mainline Linux `drivers/clk/qcom/gcc-sdm660.c`,
+//! - Mainline Linux & Nokia LC-SDM660 `drivers/clk/qcom/gcc-sdm660.c`,
 //!   `drivers/pinctrl/qcom/pinctrl-sdm660.c`, `arch/arm64/boot/dts/qcom/sdm630.dtsi`,
-//!   and `drivers/spi/spi-qup.c`.
+//!   and `drivers/spi/spi-qup.c` (including `word = byte << 24` for 8-bit
+//!   unpacked `QUP_OUTPUT_FIFO` writes and `RESET -> RUN -> PAUSE -> TX -> RUN`).
 
 #[cfg(target_arch = "aarch64")]
 use crate::ft8719::{
@@ -53,6 +55,13 @@ pub const fn encode_tlmm_cfg(
         | ((func & 0xf) << 2)
         | ((drv_strength_code & 0x7) << 6)
         | (if output_enable { 1 << 9 } else { 0 })
+}
+
+/// Encode an 8-bit TX byte into a Qualcomm QUP v2 `QUP_OUTPUT_FIFO` word
+/// (`PACK_EN = 0`): per mainline `spi-qup.c` (`spi_qup_write_to_fifo`),
+/// single-byte words are left-aligned into bits `[31:24]`.
+pub const fn encode_qup_tx_word_8bit(byte: u8) -> u32 {
+    (byte as u32) << 24
 }
 
 pub const TLMM_PULL_NONE: u32 = 0;
@@ -110,6 +119,8 @@ const QUP_STATE_RESET: u32 = 0;
 #[cfg(target_arch = "aarch64")]
 const QUP_STATE_RUN: u32 = 1;
 #[cfg(target_arch = "aarch64")]
+const QUP_STATE_PAUSE: u32 = 3;
+#[cfg(target_arch = "aarch64")]
 const QUP_IO_M_PACK_EN: u32 = 1 << 15;
 #[cfg(target_arch = "aarch64")]
 const QUP_IO_M_UNPACK_EN: u32 = 1 << 14;
@@ -149,6 +160,17 @@ pub struct TlmmTouchSnapshot {
     pub gpio67_io: u32,
 }
 
+/// Live QUP4 SPI diagnostic register snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Qup4Diag {
+    pub hw_ver: u32,
+    pub state: u32,
+    pub operational: u32,
+    pub qup_err: u32,
+    pub spi_err: u32,
+    pub io_modes: u32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpiTouchError {
     ClockEnableTimeout(&'static str),
@@ -177,7 +199,7 @@ pub struct QupSpi4Touch {
 
 #[cfg(target_arch = "aarch64")]
 impl QupSpi4Touch {
-    /// Read raw pre-enable GCC BLSP1/QUP4 registers without mutating anything.
+    /// Read raw GCC BLSP1/QUP4 registers without mutating anything.
     ///
     /// # Safety
     /// Verified GCC 4 KiB pages (`0x11_7000`, `0x11_f000`, `0x15_2000`) must be mapped.
@@ -215,32 +237,20 @@ impl QupSpi4Touch {
         }
     }
 
-    /// Enable `gcc_blsp1_ahb_clk` and `gcc_blsp1_qup4_spi_apps_clk` (`4.8 MHz`
-    /// from 19.2 MHz XO), configure `TLMM NORTH` pins (`GPIO 12..15` = `blsp_spi4`,
-    /// `GPIO 66` = reset output, `GPIO 67` = IRQ input pull-up), soft-reset QUP4,
-    /// and return `(controller, qup_hw_version)`.
+    /// Enable `blsp1_qup4_spi_apps_clk_src` (`4.8 MHz` from 19.2 MHz XO),
+    /// `gcc_blsp1_ahb_clk` (APCS vote bit 17), and `gcc_blsp1_qup4_spi_apps_clk`
+    /// CBCR; configure `TLMM NORTH` pins (`GPIO 12..15` = `blsp_spi4`,
+    /// `GPIO 66` = reset output, `GPIO 67` = IRQ input pull-up); soft-reset QUP4
+    /// and wait for `QUP_STATE_RESET` before reading `QUP_HW_VERSION`.
     ///
     /// # Safety
     /// All verified GCC, TLMM NORTH, and `0x0c17_8000` QUP4 4 KiB pages must be
     /// mapped as Device-nGnRnE.
-    pub unsafe fn init(cntfrq_hz: u64) -> Result<(Self, u32), SpiTouchError> {
+    pub unsafe fn init(cntfrq_hz: u64) -> Result<(Self, Qup4Diag), SpiTouchError> {
         let timeout_ticks = (cntfrq_hz / 10).max(1); // 100 ms bounded timeout
         let gcc = NOKIA_GCC_BASE as usize;
 
-        // 1. Enable BLSP1 AHB clock via APCS vote register (`0x52004 |= BIT(17)`).
-        // SAFETY: Mapped Device-nGnRnE GCC pages.
-        unsafe {
-            let vote = mmio_read32(gcc, GCC_BLSP1_AHB_VOTE_REG);
-            mmio_write32(gcc, GCC_BLSP1_AHB_VOTE_REG, vote | GCC_BLSP1_AHB_ENABLE_BIT);
-            dsb_sy();
-        }
-        wait_until(timeout_ticks, || {
-            // SAFETY: Mapped Device-nGnRnE GCC halt page.
-            (unsafe { mmio_read32(gcc, GCC_BLSP1_AHB_HALT_REG) } & GCC_CBCR_CLK_OFF) == 0
-        })
-        .map_err(|_| SpiTouchError::ClockEnableTimeout("blsp1_ahb"))?;
-
-        // 2. Configure `blsp1_qup4_spi_apps_clk_src` = 4.8 MHz from 19.2 MHz XO (div 4).
+        // 1. Configure `blsp1_qup4_spi_apps_clk_src` = 4.8 MHz from 19.2 MHz XO (div 4).
         // SAFETY: Mapped Device-nGnRnE GCC QUP4 page.
         unsafe {
             mmio_write32(gcc, GCC_BLSP1_QUP4_SPI_CFG_RCGR, GCC_QUP4_SPI_4P8MHZ_CFG);
@@ -254,7 +264,20 @@ impl QupSpi4Touch {
         })
         .map_err(|_| SpiTouchError::ClockEnableTimeout("qup4_rcgr_update"))?;
 
-        // 3. Enable `gcc_blsp1_qup4_spi_apps_clk` CBCR (`0x1f004 |= BIT(0)`).
+        // 2. Vote `gcc_blsp1_ahb_clk` ON (`0x52004 |= BIT(17)`) and wait `CLK_OFF == 0`.
+        // SAFETY: Mapped Device-nGnRnE GCC pages.
+        unsafe {
+            let vote = mmio_read32(gcc, GCC_BLSP1_AHB_VOTE_REG);
+            mmio_write32(gcc, GCC_BLSP1_AHB_VOTE_REG, vote | GCC_BLSP1_AHB_ENABLE_BIT);
+            dsb_sy();
+        }
+        wait_until(timeout_ticks, || {
+            // SAFETY: Mapped Device-nGnRnE GCC halt page.
+            (unsafe { mmio_read32(gcc, GCC_BLSP1_AHB_HALT_REG) } & GCC_CBCR_CLK_OFF) == 0
+        })
+        .map_err(|_| SpiTouchError::ClockEnableTimeout("blsp1_ahb"))?;
+
+        // 3. Enable `gcc_blsp1_qup4_spi_apps_clk` CBCR (`0x1f004 |= BIT(0)`) and wait `CLK_OFF == 0`.
         // SAFETY: Mapped Device-nGnRnE GCC QUP4 page.
         unsafe {
             let cbcr = mmio_read32(gcc, GCC_BLSP1_QUP4_SPI_CBCR);
@@ -284,34 +307,52 @@ impl QupSpi4Touch {
             dsb_sy();
         }
 
-        // 5. Soft-reset QUP4 SPI and read hardware version.
-        let qup = NOKIA_SPI4_QUP_BASE as usize;
-        // SAFETY: BLSP1 AHB + QUP4 SPI clocks are verified active; page is mapped.
-        let hw_ver = unsafe {
-            mmio_write32(qup, QUP_SW_RESET, 1);
-            dsb_sy();
-            mmio_read32(qup, QUP_HW_VERSION)
-        };
-
         let this = Self {
             cntfrq_hz,
             timeout_ticks,
         };
-        this.delay_us(50);
+
+        // 5. Soft-reset QUP4 SPI, wait for RESET settle, then configure Mode 1 and read HW_VERSION.
+        let qup = NOKIA_SPI4_QUP_BASE as usize;
+        // SAFETY: BLSP1 AHB + QUP4 SPI clocks are verified active; page is mapped.
+        unsafe {
+            mmio_write32(qup, QUP_SW_RESET, 1);
+            dsb_sy();
+        }
+        this.delay_us(100);
         this.set_qup_state(QUP_STATE_RESET)?;
 
         // Configure SPI Mode 1 (`CPOL = 0`, `CPHA = 1` -> `INPUT_FIRST = 0`), CS0, NO_TRI_STATE.
         // SAFETY: QUP4 is in RESET state and mapped Device-nGnRnE.
         unsafe {
-            mmio_write32(qup, SPI_IO_CONTROL, SPI_IO_C_NO_TRI_STATE);
-            mmio_write32(qup, SPI_CONFIG, 0); // CPOL=0, CPHA=1 (INPUT_FIRST=0), non-HS (<26MHz)
+            mmio_write32(qup, QUP_OPERATIONAL, 0);
+            mmio_write32(qup, QUP_IO_M_MODES, 0);
             mmio_write32(qup, QUP_OPERATIONAL_MASK, 0);
             mmio_write32(qup, QUP_ERROR_FLAGS, 0xFFFF_FFFF);
             mmio_write32(qup, SPI_ERROR_FLAGS, 0xFFFF_FFFF);
+            mmio_write32(qup, SPI_CONFIG, 0); // CPOL=0, CPHA=1 (INPUT_FIRST=0), non-HS (<26MHz)
+            mmio_write32(qup, SPI_IO_CONTROL, SPI_IO_C_NO_TRI_STATE);
             dsb_sy();
         }
 
-        Ok((this, hw_ver))
+        let diag = this.diag();
+        Ok((this, diag))
+    }
+
+    /// Read current QUP4 SPI diagnostic registers (`hw_ver`, `state`, `op`, `qup_err`, `spi_err`).
+    pub fn diag(&self) -> Qup4Diag {
+        let qup = NOKIA_SPI4_QUP_BASE as usize;
+        // SAFETY: Mapped Device-nGnRnE QUP4 page with active clocks.
+        unsafe {
+            Qup4Diag {
+                hw_ver: mmio_read32(qup, QUP_HW_VERSION),
+                state: mmio_read32(qup, QUP_STATE),
+                operational: mmio_read32(qup, QUP_OPERATIONAL),
+                qup_err: mmio_read32(qup, QUP_ERROR_FLAGS),
+                spi_err: mmio_read32(qup, SPI_ERROR_FLAGS),
+                io_modes: mmio_read32(qup, QUP_IO_M_MODES),
+            }
+        }
     }
 
     /// Pulse `focaltech,reset-gpio` (`GPIO 66`) LOW for 5 ms, HIGH, then wait `hdelay_ms`.
@@ -505,7 +546,9 @@ impl QupSpi4Touch {
         })
     }
 
-    /// Full-duplex 8-bit QUP FIFO transfer for `1..=16` bytes while CS is managed by caller.
+    /// Full-duplex 8-bit QUP FIFO transfer for `1..=16` bytes while CS is managed
+    /// by caller, matching mainline Linux `spi_qup_do_pio`:
+    /// `RESET -> configure -> RUN -> PAUSE -> write TX FIFO (byte << 24) -> RUN -> drain RX -> RESET`.
     fn qup_fifo_xfer(&self, tx: &[u8], rx: &mut [u8]) -> Result<(), SpiTouchError> {
         let n = tx.len() as u32;
         let qup = NOKIA_SPI4_QUP_BASE as usize;
@@ -533,21 +576,35 @@ impl QupSpi4Touch {
             dsb_sy();
         }
 
-        // Enter RUN state, write TX bytes, and drain exact RX byte count.
+        // Mainline `spi_qup_do_pio` sequence: RUN -> PAUSE -> pre-fill TX FIFO -> RUN.
         self.set_qup_state(QUP_STATE_RUN)?;
+        self.set_qup_state(QUP_STATE_PAUSE)?;
+
         let mut tx_idx = 0usize;
+        while tx_idx < tx.len() {
+            // SAFETY: Mapped Device-nGnRnE QUP4 page.
+            let op = unsafe { mmio_read32(qup, QUP_OPERATIONAL) };
+            if (op & QUP_OP_OUT_FIFO_FULL) != 0 {
+                break;
+            }
+            // SAFETY: Unpacked 8-bit TX word sits in bits `[31:24]`.
+            unsafe { mmio_write32(qup, QUP_OUTPUT_FIFO, encode_qup_tx_word_8bit(tx[tx_idx])) };
+            tx_idx += 1;
+        }
+
+        self.set_qup_state(QUP_STATE_RUN)?;
         let mut rx_idx = 0usize;
         let t0 = crate::timer::read_cntvct_el0();
         while rx_idx < rx.len() {
             // SAFETY: Mapped Device-nGnRnE QUP4 page.
             let op = unsafe { mmio_read32(qup, QUP_OPERATIONAL) };
             if tx_idx < tx.len() && (op & QUP_OP_OUT_FIFO_FULL) == 0 {
-                // SAFETY: Output FIFO has space; write 8-bit word.
-                unsafe { mmio_write32(qup, QUP_OUTPUT_FIFO, u32::from(tx[tx_idx])) };
+                // SAFETY: Output FIFO has space; write MSB-aligned 8-bit word.
+                unsafe { mmio_write32(qup, QUP_OUTPUT_FIFO, encode_qup_tx_word_8bit(tx[tx_idx])) };
                 tx_idx += 1;
             }
             if (op & QUP_OP_IN_FIFO_NOT_EMPTY) != 0 {
-                // SAFETY: Input FIFO has data; pop 8-bit word.
+                // SAFETY: Input FIFO has data; 8-bit unpacked RX byte sits in bits `[7:0]`.
                 let w = unsafe { mmio_read32(qup, QUP_INPUT_FIFO) };
                 rx[rx_idx] = (w & 0xff) as u8;
                 rx_idx += 1;
@@ -636,7 +693,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_sdm660_tlmm_and_gcc_constants() {
+    fn encodes_sdm660_tlmm_gcc_and_qup_tx_word() {
         // blsp_spi4: no pull (0), func 1 (<<2 = 4), 6mA (2 << 6 = 0x80), OE=0 -> 0x84.
         assert_eq!(
             encode_tlmm_cfg(TLMM_PULL_NONE, TLMM_FUNC_BLSP_SPI4, TLMM_DRV_6MA, false),
@@ -654,5 +711,8 @@ mod tests {
         );
         // 19.2 MHz / 4 = 4.8 MHz -> CFG_RCGR = (2*4 - 1) = 7, SRC_SEL = 0 (XO).
         assert_eq!(GCC_QUP4_SPI_4P8MHZ_CFG, 7);
+        // 8-bit QUP_OUTPUT_FIFO word must be MSB-aligned (bits [31:24]).
+        assert_eq!(encode_qup_tx_word_8bit(0x05), 0x0500_0000);
+        assert_eq!(encode_qup_tx_word_8bit(0xC0), 0xC000_0000);
     }
 }
