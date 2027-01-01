@@ -13,6 +13,8 @@ baremetal = []
 emmc-gpt-probe = ["baremetal"]
 # Stage B: load verified BMLLMGGF GGUF payload from system_a into upper Bank 1 and run 8-core benchmark.
 emmc-model-loader = ["baremetal"]
+# Touch Stage A: safe GCC + TLMM + BLSP1 QUP4 SPI4 probe for FocalTech FT8719 + keyboard UI preview.
+touch-probe = ["baremetal"]
 
 [lib]
 name = "nokia_llm"

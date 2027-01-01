@@ -37,6 +37,30 @@ pub const NOKIA_SDHCI1_BASE: u64 = 0x0c0c_4000;
 /// Verified Nokia 7.2 internal eMMC SDHCI Command Queueing register page
 /// (`sdhc1 = /soc/sdhci@c0c4000`, `cmdq_mem = 0x0c0c_5000`, size `0x1000`).
 pub const NOKIA_SDHCI1_CMDQ_BASE: u64 = 0x0c0c_5000;
+/// Verified Nokia 7.2 touchscreen SPI controller (`/soc/spi@c178000`,
+/// `qcom,spi-qup-v2`, BLSP1 QUP4, `spi_physical = 0x0c17_8000`, size `0x600`).
+pub const NOKIA_SPI4_QUP_BASE: u64 = 0x0c17_8000;
+/// Verified Nokia 7.2 GCC clock controller (`/soc/clock-controller@100000`,
+/// `qcom,gcc-sdm660`): 4 KiB pages for `BLSP1_AHB` vote/halt and `QUP4_SPI`.
+pub const NOKIA_GCC_BASE: u64 = 0x0010_0000;
+pub const NOKIA_GCC_BLSP1_AHB_HALT_PAGE: u64 = 0x0011_7000;
+pub const NOKIA_GCC_QUP4_SPI_PAGE: u64 = 0x0011_f000;
+pub const NOKIA_GCC_APCS_VOTE_PAGE: u64 = 0x0015_2000;
+/// Verified Nokia 7.2 TLMM NORTH tile (`/soc/pinctrl@03000000`, `qcom,sdm660-pinctrl`,
+/// `north = 0x0390_0000`): 4 KiB pages for `GPIO 12..15` (`blsp_spi4`),
+/// `GPIO 66` (`focaltech,reset-gpio`), and `GPIO 67` (`focaltech,irq-gpio`).
+pub const NOKIA_TLMM_NORTH_BASE: u64 = 0x0390_0000;
+pub const NOKIA_TLMM_GPIO12_PAGE: u64 = NOKIA_TLMM_NORTH_BASE + 12 * FOUR_KIB;
+pub const NOKIA_TLMM_GPIO13_PAGE: u64 = NOKIA_TLMM_NORTH_BASE + 13 * FOUR_KIB;
+pub const NOKIA_TLMM_GPIO14_PAGE: u64 = NOKIA_TLMM_NORTH_BASE + 14 * FOUR_KIB;
+pub const NOKIA_TLMM_GPIO15_PAGE: u64 = NOKIA_TLMM_NORTH_BASE + 15 * FOUR_KIB;
+pub const NOKIA_TLMM_GPIO66_PAGE: u64 = NOKIA_TLMM_NORTH_BASE + 66 * FOUR_KIB;
+pub const NOKIA_TLMM_GPIO67_PAGE: u64 = NOKIA_TLMM_NORTH_BASE + 67 * FOUR_KIB;
+
+/// Maximum distinct 2 MiB L2 slots supported for surgical 4 KiB Device-nGnRnE
+/// MMIO mappings inside `L1[0]` (`0x0000_0000..0x4000_0000`): GCC, TLMM NORTH,
+/// and BLSP1/SDHCI (`0x0c00_0000..0x0c20_0000`).
+pub const MAX_MMIO_L2_SLOTS: usize = 3;
 /// Verified Nokia 7.2 continuous-splash framebuffer base (`splash_region@9d400000`).
 pub const NOKIA_FB_BASE: u64 = 0x9d40_0000;
 /// 2 MiB-aligned mapping size covering all `1080 * 2340 * 4 = 10,108,800` bytes
@@ -135,7 +159,7 @@ pub struct MmuReport {
 pub struct IdentityPageTables {
     pub l1: [u64; 512],
     pub l2_mmio: [u64; 512],
-    pub l3_mmio: [u64; 512],
+    pub l3_mmio: [[u64; 512]; MAX_MMIO_L2_SLOTS],
     pub l2_ram: [[u64; 512]; L2_TABLE_COUNT],
 }
 
@@ -150,7 +174,7 @@ impl IdentityPageTables {
         Self {
             l1: [0; 512],
             l2_mmio: [0; 512],
-            l3_mmio: [0; 512],
+            l3_mmio: [[0; 512]; MAX_MMIO_L2_SLOTS],
             l2_ram: [[0; 512]; L2_TABLE_COUNT],
         }
     }
@@ -185,9 +209,9 @@ impl IdentityPageTables {
     }
 
     /// Same as [`Self::populate`], plus maps an explicit list of verified 4 KiB
-    /// Device-nGnRnE pages inside one 2 MiB block of `0x0000_0000..0x4000_0000`
-    /// (e.g., `/soc/sdhci@c0c4000` `hc_mem` at `0x0c0c_4000` and `cmdq_mem` at
-    /// `0x0c0c_5000`), leaving every other low MMIO address unmapped.
+    /// Device-nGnRnE pages across up to [`MAX_MMIO_L2_SLOTS`] distinct 2 MiB
+    /// blocks inside `0x0000_0000..0x4000_0000` (e.g. GCC, TLMM NORTH, and
+    /// SDHCI/BLSP1), leaving every other low MMIO address unmapped.
     pub fn populate_with_mmio_pages(
         &mut self,
         ram: &[PhysicalRange],
@@ -212,7 +236,9 @@ impl IdentityPageTables {
 
         self.l1.fill(0);
         self.l2_mmio.fill(0);
-        self.l3_mmio.fill(0);
+        for l3 in &mut self.l3_mmio {
+            l3.fill(0);
+        }
         for table in &mut self.l2_ram {
             table.fill(0);
         }
@@ -220,29 +246,41 @@ impl IdentityPageTables {
         let mut device_4k_pages = 0usize;
         if !mmio_pages.is_empty() {
             let l2_phys = self.l2_mmio.as_ptr() as u64;
-            let l3_phys = self.l3_mmio.as_ptr() as u64;
-            if (l2_phys & 0xfff) != 0 || (l3_phys & 0xfff) != 0 {
+            if (l2_phys & 0xfff) != 0 {
                 return Err(MmuError::MisalignedPageTable);
             }
-            let mut shared_l2_idx: Option<usize> = None;
+            let mut slot_l2_idx: [Option<usize>; MAX_MMIO_L2_SLOTS] = [None; MAX_MMIO_L2_SLOTS];
             for &mmio_base in mmio_pages {
                 if mmio_base >= GIB || !mmio_base.is_multiple_of(FOUR_KIB) {
                     return Err(MmuError::InvalidMmioPage);
                 }
                 let l2_idx = (mmio_base / TWO_MIB) as usize;
                 let l3_idx = ((mmio_base % TWO_MIB) / FOUR_KIB) as usize;
-                match shared_l2_idx {
-                    Some(prev) if prev != l2_idx => return Err(MmuError::InvalidMmioPage),
-                    None => shared_l2_idx = Some(l2_idx),
-                    _ => {}
-                }
-                if self.l3_mmio[l3_idx] == 0 {
-                    self.l3_mmio[l3_idx] = device_l3_page(mmio_base);
+                let slot = if let Some(pos) = slot_l2_idx.iter().position(|&s| s == Some(l2_idx)) {
+                    pos
+                } else if let Some(pos) = slot_l2_idx.iter().position(|s| s.is_none()) {
+                    slot_l2_idx[pos] = Some(l2_idx);
+                    pos
+                } else {
+                    return Err(MmuError::InvalidMmioPage);
+                };
+                if self.l3_mmio[slot][l3_idx] == 0 {
+                    self.l3_mmio[slot][l3_idx] = device_l3_page(mmio_base);
                     device_4k_pages += 1;
                 }
             }
-            if let Some(l2_idx) = shared_l2_idx {
-                self.l2_mmio[l2_idx] = table_descriptor(l3_phys);
+            let mut any_slot = false;
+            for (slot, maybe_l2) in slot_l2_idx.into_iter().enumerate() {
+                if let Some(l2_idx) = maybe_l2 {
+                    let l3_phys = self.l3_mmio[slot].as_ptr() as u64;
+                    if (l3_phys & 0xfff) != 0 {
+                        return Err(MmuError::MisalignedPageTable);
+                    }
+                    self.l2_mmio[l2_idx] = table_descriptor(l3_phys);
+                    any_slot = true;
+                }
+            }
+            if any_slot {
                 self.l1[0] = table_descriptor(l2_phys);
             }
         }
@@ -625,26 +663,46 @@ mod tests {
         assert_eq!(tables.l2_ram[5][508], 0);
         assert_eq!(stats.device_4k_pages, 0);
 
-        // Now verify exact 4 KiB Device-nGnRnE mapping for verified `/soc/sdhci@c0c4000`
-        // (`hc_mem` at `0x0c0c_4000` and `cmdq_mem` at `0x0c0c_5000`).
+        // Now verify exact 4 KiB Device-nGnRnE mapping across 3 distinct 2 MiB
+        // L2 blocks: SDHCI/SPI4 (L2[96]), GCC (L2[0]), and TLMM NORTH (L2[28]).
         let stats_mmio = tables
             .populate_with_mmio_pages(
                 &ram,
                 &reservations,
                 fb,
-                &[NOKIA_SDHCI1_BASE, NOKIA_SDHCI1_CMDQ_BASE],
+                &[
+                    NOKIA_SDHCI1_BASE,
+                    NOKIA_SDHCI1_CMDQ_BASE,
+                    NOKIA_SPI4_QUP_BASE,
+                    NOKIA_GCC_QUP4_SPI_PAGE,
+                    NOKIA_TLMM_GPIO12_PAGE,
+                ],
             )
             .unwrap();
-        assert_eq!(stats_mmio.device_4k_pages, 2);
+        assert_eq!(stats_mmio.device_4k_pages, 5);
         assert_eq!(tables.l1[0] & 0b11, DESC_TABLE);
         assert_eq!(tables.l1[1], 0);
         assert_eq!(tables.l2_mmio[96] & 0b11, DESC_TABLE);
+        assert_eq!(tables.l2_mmio[0] & 0b11, DESC_TABLE);
+        assert_eq!(tables.l2_mmio[28] & 0b11, DESC_TABLE);
         assert_eq!(tables.l2_mmio[95], 0);
         assert_eq!(tables.l2_mmio[97], 0);
-        assert_eq!(tables.l3_mmio[196], device_l3_page(NOKIA_SDHCI1_BASE));
-        assert_eq!(tables.l3_mmio[197], device_l3_page(NOKIA_SDHCI1_CMDQ_BASE));
-        assert_eq!(tables.l3_mmio[195], 0);
-        assert_eq!(tables.l3_mmio[198], 0);
+        assert_eq!(tables.l3_mmio[0][196], device_l3_page(NOKIA_SDHCI1_BASE));
+        assert_eq!(
+            tables.l3_mmio[0][197],
+            device_l3_page(NOKIA_SDHCI1_CMDQ_BASE)
+        );
+        assert_eq!(tables.l3_mmio[0][376], device_l3_page(NOKIA_SPI4_QUP_BASE));
+        assert_eq!(tables.l3_mmio[0][195], 0);
+        assert_eq!(tables.l3_mmio[0][198], 0);
+        assert_eq!(
+            tables.l3_mmio[1][0x11f],
+            device_l3_page(NOKIA_GCC_QUP4_SPI_PAGE)
+        );
+        assert_eq!(
+            tables.l3_mmio[2][0x10c],
+            device_l3_page(NOKIA_TLMM_GPIO12_PAGE)
+        );
         // TrustZone block at 0x8560_0000 remains UNMAPPED.
         assert_eq!(tables.l2_ram[0][43], 0);
     }

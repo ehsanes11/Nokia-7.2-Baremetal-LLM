@@ -18,70 +18,98 @@
 
 extern crate alloc;
 
-#[cfg(all(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
-compile_error!("enable at most one of `emmc-gpt-probe` or `emmc-model-loader`");
+#[cfg(any(
+    all(feature = "emmc-gpt-probe", feature = "emmc-model-loader"),
+    all(feature = "emmc-gpt-probe", feature = "touch-probe"),
+    all(feature = "emmc-model-loader", feature = "touch-probe"),
+))]
+compile_error!("enable at most one of `emmc-gpt-probe`, `emmc-model-loader`, or `touch-probe`");
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use alloc::vec::Vec;
 use arm64_boot_contract::{validate_primary_entry, PhysicalRange, PrimaryEntryRegisters};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use arm64_boot_contract::{BootObjects, Reservation, ReservationKind};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use arm64_feature_policy::CpuFeatures;
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::{asm, global_asm};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, read_unaligned};
 use fb_console::{Color, FbConsole, FramebufferSpec, PixelFormat};
 use fdt_memory_map::{parse_memory_description_with_policy, DynamicReservationPolicy};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use model_format::{Gguf, Limits};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use nokia_llm::fdt_smp::parse_smp_topology;
+#[cfg(feature = "touch-probe")]
+use nokia_llm::ft8719::{
+    is_known_ft8719_id, status_is_idle, FTS_REG_CHIP_ID, FTS_REG_CHIP_ID2, FTS_REG_FW_VER,
+};
 #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
 use nokia_llm::gpt::{find_partition_by_name, parse_gpt_header, SECTOR_BYTES};
-#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+#[cfg(not(any(
+    feature = "emmc-gpt-probe",
+    feature = "emmc-model-loader",
+    feature = "touch-probe"
+)))]
 use nokia_llm::heap::recommended_heap_bytes;
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use nokia_llm::heap::select_upper_bank_heap;
 use nokia_llm::heap::BoundedHeap;
 #[cfg(feature = "emmc-model-loader")]
 use nokia_llm::heap::LARGE_MODEL_HEAP_BYTES;
-#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+#[cfg(not(any(
+    feature = "emmc-gpt-probe",
+    feature = "emmc-model-loader",
+    feature = "touch-probe"
+)))]
 use nokia_llm::mmu::enable_el1_mmu_and_caches;
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(any(
+    feature = "emmc-gpt-probe",
+    feature = "emmc-model-loader",
+    feature = "touch-probe"
+))]
+use nokia_llm::mmu::enable_el1_mmu_and_caches_with_mmio_pages;
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use nokia_llm::mmu::TWO_MIB;
-#[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
-use nokia_llm::mmu::{
-    enable_el1_mmu_and_caches_with_mmio_pages, NOKIA_SDHCI1_BASE, NOKIA_SDHCI1_CMDQ_BASE,
-};
 use nokia_llm::mmu::{NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE, SCTLR_MCI_MASK};
+#[cfg(feature = "touch-probe")]
+use nokia_llm::mmu::{
+    NOKIA_GCC_APCS_VOTE_PAGE, NOKIA_GCC_BLSP1_AHB_HALT_PAGE, NOKIA_GCC_QUP4_SPI_PAGE,
+    NOKIA_SPI4_QUP_BASE, NOKIA_TLMM_GPIO12_PAGE, NOKIA_TLMM_GPIO13_PAGE, NOKIA_TLMM_GPIO14_PAGE,
+    NOKIA_TLMM_GPIO15_PAGE, NOKIA_TLMM_GPIO66_PAGE, NOKIA_TLMM_GPIO67_PAGE,
+};
+#[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
+use nokia_llm::mmu::{NOKIA_SDHCI1_BASE, NOKIA_SDHCI1_CMDQ_BASE};
 #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
 use nokia_llm::model_store::parse_model_store_header;
 #[cfg(feature = "emmc-model-loader")]
 use nokia_llm::model_store::verify_model_payload;
+#[cfg(feature = "touch-probe")]
+use nokia_llm::qup_spi::QupSpi4Touch;
 #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
 use nokia_llm::sdhci::ReadOnlySdhci;
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use nokia_llm::smp::baremetal::{bring_up_secondaries, SMP_POOL};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use nokia_llm::smp::MAX_WORKERS;
 use nokia_llm::timer::read_cntfrq_el0;
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use nokia_llm::timer::{read_cntvct_el0, ticks_to_us};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use platform_api::{InlinePool, WorkerPool};
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use portable_runtime::{
     greedy_token, verify_reclamation_cycle, FeatureGate, HeapTelemetry, MemoryPlan, SelectedBackend,
 };
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 use tokenizer::Tokenizer;
 
 const FB_WIDTH: usize = 1080;
@@ -93,17 +121,25 @@ const FB_TOP_MARGIN_BYTES: usize = FB_TOP_MARGIN_PX * FB_STRIDE;
 const FB_SCALE: usize = 2; // 67 cols x 69 rows below notch margin
 const MAX_FDT_BYTES: usize = 4 * 1024 * 1024;
 const FDT_MAGIC: u32 = 0xd00d_feed;
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 const PROMPT_TEXT: &str = "Once upon a time";
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 const GENERATE_TOKENS_MAX: usize = 64;
 #[cfg(feature = "emmc-model-loader")]
 const GENERATE_TOKENS_ACTIVE: usize = 32; // fast 4-way benchmark on 135M+ models
-#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+#[cfg(not(any(
+    feature = "emmc-gpt-probe",
+    feature = "emmc-model-loader",
+    feature = "touch-probe"
+)))]
 const GENERATE_TOKENS_ACTIVE: usize = 64;
 #[cfg(feature = "emmc-model-loader")]
 const EMMC_MODEL_BANK1_BASE: u64 = 0x1_1000_0000;
-#[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+#[cfg(not(any(
+    feature = "emmc-gpt-probe",
+    feature = "emmc-model-loader",
+    feature = "touch-probe"
+)))]
 const SYNTHETIC_GGUF: &[u8] = include_bytes!("../../../tests/fixtures/synthetic_qwen35.gguf");
 
 #[global_allocator]
@@ -214,7 +250,7 @@ __stack_top:
     "#
 );
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 struct BenchRun {
     tokens: [u32; GENERATE_TOKENS_MAX],
     token_count: usize,
@@ -227,16 +263,16 @@ struct BenchRun {
 
 /// Single-writer handoff slot used to return a `BenchRun` from a Gold core
 /// running inside `SMP_POOL.exec_on_slot` back to Primary after Acquire join.
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 struct SyncResultSlot(UnsafeCell<Option<Result<BenchRun, &'static str>>>);
 
 // SAFETY: Written exclusively by the single Gold driver core during
 // `exec_on_slot`, and read exclusively by Primary after `exec_on_slot`'s
 // Release/Acquire barrier completes.
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 unsafe impl Sync for SyncResultSlot {}
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 impl SyncResultSlot {
     const fn empty() -> Self {
         Self(UnsafeCell::new(None))
@@ -282,7 +318,7 @@ fn fail(console: &mut FbConsole<'_>, reason: &str) -> ! {
     park()
 }
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 fn tok_per_sec_x100(tokens: u64, us: u64) -> u64 {
     if us == 0 {
         return 0;
@@ -290,7 +326,7 @@ fn tok_per_sec_x100(tokens: u64, us: u64) -> u64 {
     ((u128::from(tokens) * 100_000_000u128) / u128::from(us)) as u64
 }
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 #[allow(clippy::too_many_arguments)]
 fn print_bench_line(
     console: &mut FbConsole<'_>,
@@ -324,7 +360,7 @@ fn print_bench_line(
     flush_fb_barrier();
 }
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 #[allow(clippy::too_many_arguments)]
 fn run_timed_generation<P: WorkerPool>(
     model: &Model<'_>,
@@ -755,6 +791,189 @@ fn load_model_from_emmc_bank1<'a>(
     payload
 }
 
+#[cfg(feature = "touch-probe")]
+fn fill_rect(fb: &mut [u8], x0: usize, y0: usize, w: usize, h: usize, rgb: [u8; 4]) {
+    let x1 = (x0 + w).min(FB_WIDTH);
+    let y1 = (y0 + h).min(FB_HEIGHT);
+    for y in y0..y1 {
+        let row = y * FB_STRIDE;
+        for x in x0..x1 {
+            let off = row + x * 4;
+            fb[off..off + 4].copy_from_slice(&rgb);
+        }
+    }
+}
+
+#[cfg(feature = "touch-probe")]
+fn draw_keyboard_preview() {
+    // SAFETY: Verified Nokia 7.2 continuous-splash Normal-NC framebuffer (`0x9d40_0000`).
+    let fb = unsafe { core::slice::from_raw_parts_mut(NOKIA_FB_BASE as *mut u8, FB_BYTES) };
+    // BGRA byte order for `Xrgb8888` (`[B, G, R, 0xFF]`).
+    let bg = [0x18, 0x16, 0x14, 0xFF];
+    let key_fill = [0x38, 0x32, 0x2c, 0xFF];
+    let key_border = [0x88, 0x70, 0x50, 0xFF];
+    let send_fill = [0x40, 0x90, 0x20, 0xFF];
+    let bar_fill = [0x24, 0x22, 0x20, 0xFF];
+
+    let kb_top = 1580usize;
+    fill_rect(
+        fb,
+        0,
+        kb_top - 110,
+        FB_WIDTH,
+        FB_HEIGHT - (kb_top - 110),
+        bg,
+    );
+    // Input bar + SEND button mockup above keyboard
+    fill_rect(fb, 20, kb_top - 96, 820, 76, bar_fill);
+    fill_rect(fb, 860, kb_top - 96, 200, 76, send_fill);
+
+    // 4-row QWERTY visual preview (10 / 9 / 9 / 4 keys)
+    let row_counts = [10usize, 9, 9, 4];
+    for (r, &cols) in row_counts.iter().enumerate() {
+        let y = kb_top + r * 170;
+        let pad = 10usize;
+        let total_pad = pad * (cols + 1);
+        let key_w = (FB_WIDTH - total_pad) / cols;
+        let key_h = 150usize;
+        for c in 0..cols {
+            let x = pad + c * (key_w + pad);
+            let fill = if r == 3 && c == 3 {
+                send_fill
+            } else {
+                key_fill
+            };
+            fill_rect(fb, x, y, key_w, key_h, key_border);
+            fill_rect(fb, x + 3, y + 3, key_w - 6, key_h - 6, fill);
+        }
+    }
+    flush_fb_barrier();
+}
+
+#[cfg(feature = "touch-probe")]
+fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
+    writeln!(console, "\n--- TOUCH STAGE A: FT8719 SPI4 PROBE ---").ok();
+    // SAFETY: Verified GCC + TLMM NORTH + QUP4 4 KiB pages are mapped Device-nGnRnE.
+    let gcc_pre = unsafe { QupSpi4Touch::peek_gcc() };
+    let tlmm_pre = unsafe { QupSpi4Touch::peek_tlmm() };
+    writeln!(
+        console,
+        "GCC pre : vote={:#010x} ahb={:#010x} spi={:#010x}",
+        gcc_pre.blsp1_ahb_vote, gcc_pre.blsp1_ahb_cbcr, gcc_pre.qup4_spi_cbcr
+    )
+    .ok();
+    writeln!(
+        console,
+        "GCC rcgr: cmd={:#010x} cfg={:#010x}",
+        gcc_pre.qup4_spi_cmd_rcgr, gcc_pre.qup4_spi_cfg_rcgr
+    )
+    .ok();
+    writeln!(
+        console,
+        "TLMM pre: g12={:#x} g13={:#x} g14={:#x} g15={:#x}",
+        tlmm_pre.gpio12_cfg, tlmm_pre.gpio13_cfg, tlmm_pre.gpio14_cfg, tlmm_pre.gpio15_cfg
+    )
+    .ok();
+    writeln!(
+        console,
+        "TLMM ts : rst66={:#x}(io={:#x}) irq67={:#x}(io={:#x})",
+        tlmm_pre.gpio66_cfg, tlmm_pre.gpio66_io, tlmm_pre.gpio67_cfg, tlmm_pre.gpio67_io
+    )
+    .ok();
+    flush_fb_barrier();
+
+    // SAFETY: All 10 verified GCC/TLMM/QUP4 4 KiB pages are mapped Device-nGnRnE.
+    let (spi, hw_ver) = match unsafe { QupSpi4Touch::init(cntfrq_hz) } {
+        Ok(v) => v,
+        Err(e) => {
+            writeln!(console, "QUP4 init err: {e:x?}").ok();
+            draw_keyboard_preview();
+            fail(console, "QUP4 SPI4 init failed");
+        }
+    };
+    writeln!(
+        console,
+        "QUP4 @ 0xc178000: hw_ver={:#010x} irq67_high={}",
+        hw_ver,
+        u8::from(spi.irq_pin_high())
+    )
+    .ok();
+    flush_fb_barrier();
+
+    // Step 1: Check FT8719 status BEFORE resetting (detects if FW is already active).
+    match spi.fts_read_status() {
+        Ok(st) => {
+            writeln!(
+                console,
+                "PRE-RESET STATUS: {:#04x} (fw_idle={} rom_idle={})",
+                st,
+                u8::from(status_is_idle(st, true)),
+                u8::from(status_is_idle(st, false))
+            )
+            .ok();
+            if status_is_idle(st, true) {
+                let id1 = spi.fts_read_reg_fw(FTS_REG_CHIP_ID);
+                let id2 = spi.fts_read_reg_fw(FTS_REG_CHIP_ID2);
+                let ver = spi.fts_read_reg_fw(FTS_REG_FW_VER);
+                writeln!(
+                    console,
+                    "FW ALREADY UP: id={id1:x?} id2={id2:x?} fw_ver={ver:x?}"
+                )
+                .ok();
+            }
+        }
+        Err(e) => {
+            writeln!(console, "PRE-RESET STATUS err: {e:x?}").ok();
+        }
+    }
+    flush_fb_barrier();
+
+    // Step 2: Hardware reset pulse on GPIO 66 (5 ms LOW -> HIGH, 8 ms settle) and read ROM Boot ID.
+    spi.reset_ft8719(8);
+    match spi.fts_read_status() {
+        Ok(st) => {
+            writeln!(
+                console,
+                "POST-RESET STATUS: {:#04x} (irq67_high={})",
+                st,
+                u8::from(spi.irq_pin_high())
+            )
+            .ok();
+        }
+        Err(e) => {
+            writeln!(console, "POST-RESET STATUS err: {e:x?}").ok();
+        }
+    }
+    flush_fb_barrier();
+
+    match spi.fts_read_boot_id() {
+        Ok((idh, idl)) => {
+            let known = is_known_ft8719_id(idh, idl);
+            writeln!(
+                console,
+                "FT8719 BOOT ID: {:#04x} {:#04x} (known_ft8719={})",
+                idh, idl, known
+            )
+            .ok();
+            if known {
+                console.set_colors(Color::GREEN, Color::BLACK);
+                writeln!(console, "\nFT8719 SPI TOUCH PROBE PASS").ok();
+            } else {
+                console.set_colors(Color::AMBER, Color::BLACK);
+                writeln!(console, "\nUNEXPECTED BOOT ID (SPI LINK ALIVE)").ok();
+            }
+        }
+        Err(e) => {
+            console.set_colors(Color::AMBER, Color::BLACK);
+            writeln!(console, "FT8719 boot_id err: {e:x?}").ok();
+        }
+    }
+    console.set_colors(Color::WHITE, Color::BLACK);
+    writeln!(console, "KEYBOARD UI LAYOUT PREVIEW BELOW -> PARKED IN WFE").ok();
+    draw_keyboard_preview();
+    park()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_main(
     x0: u64,
@@ -827,13 +1046,13 @@ pub extern "C" fn rust_main(
     if desc.reservations().iter().any(|r| r.range.is_none()) {
         fail(&mut console, "unknown non-reusable dynamic reservation");
     }
-    #[cfg(not(feature = "emmc-gpt-probe"))]
+    #[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
     let smp_topo = match parse_smp_topology(fdt) {
         Ok(t) => t,
         Err(_) => fail(&mut console, "fdt_smp rejected live FDT"),
     };
 
-    // 3. Enable XPU-safe EL1 identity MMU + I/D-cache (+ verified SDHCI MMIO pages if enabled).
+    // 3. Enable XPU-safe EL1 identity MMU + I/D-cache (+ verified MMIO pages if enabled).
     let fb_map_range = PhysicalRange::new(NOKIA_FB_BASE, NOKIA_FB_MAP_SIZE);
     #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
     // SAFETY: Single-core EL1 bring-up; `hc_mem` (`0x0c0c_4000`) and `cmdq_mem`
@@ -849,7 +1068,36 @@ pub extern "C" fn rust_main(
         Ok(report) => report,
         Err(_) => fail(&mut console, "EL1 MMU + SDHCI pages enable failed"),
     };
-    #[cfg(not(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader")))]
+    #[cfg(feature = "touch-probe")]
+    // SAFETY: Single-core EL1 bring-up; all 10 4 KiB pages are verified from
+    // SDM660 DTB (`/soc/clock-controller@100000`, `/soc/pinctrl@03000000`, `/soc/spi@c178000`).
+    let mmu = match unsafe {
+        enable_el1_mmu_and_caches_with_mmio_pages(
+            desc.ram(),
+            desc.reservations(),
+            fb_map_range,
+            &[
+                NOKIA_GCC_BLSP1_AHB_HALT_PAGE,
+                NOKIA_GCC_QUP4_SPI_PAGE,
+                NOKIA_GCC_APCS_VOTE_PAGE,
+                NOKIA_TLMM_GPIO12_PAGE,
+                NOKIA_TLMM_GPIO13_PAGE,
+                NOKIA_TLMM_GPIO14_PAGE,
+                NOKIA_TLMM_GPIO15_PAGE,
+                NOKIA_TLMM_GPIO66_PAGE,
+                NOKIA_TLMM_GPIO67_PAGE,
+                NOKIA_SPI4_QUP_BASE,
+            ],
+        )
+    } {
+        Ok(report) => report,
+        Err(_) => fail(&mut console, "EL1 MMU + SPI4 touch pages enable failed"),
+    };
+    #[cfg(not(any(
+        feature = "emmc-gpt-probe",
+        feature = "emmc-model-loader",
+        feature = "touch-probe"
+    )))]
     // SAFETY: Single-core EL1 bring-up with M=0 C=0 I=0 verified above.
     let mmu =
         match unsafe { enable_el1_mmu_and_caches(desc.ram(), desc.reservations(), fb_map_range) } {
@@ -876,7 +1124,10 @@ pub extern "C" fn rust_main(
     #[cfg(feature = "emmc-gpt-probe")]
     run_emmc_gpt_probe(&mut console, cntfrq_hz);
 
-    #[cfg(not(feature = "emmc-gpt-probe"))]
+    #[cfg(feature = "touch-probe")]
+    run_touch_probe(&mut console, cntfrq_hz);
+
+    #[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
     {
         // 4. Plan free RAM in upper Bank 1: `heap_bytes` for BoundedHeap + 2 MiB for secondary stacks.
         let objects = BootObjects {
@@ -1303,7 +1554,7 @@ pub extern "C" fn rust_main(
     }
 }
 
-#[cfg(not(feature = "emmc-gpt-probe"))]
+#[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
 #[allow(clippy::too_many_arguments)]
 fn print_story_and_footer(
     console: &mut FbConsole<'_>,
