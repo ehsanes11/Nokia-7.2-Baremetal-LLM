@@ -395,3 +395,17 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
 - Restored the complete standard MIT License text in root `LICENSE` (keeping `vendor/baremetal-llm-core/LICENSE` Apache-2.0 untouched).
 - Scrubbed local absolute user paths across tracked docs/logs (`<repo-root>` / `$HOME` / `~/.cargo/env`) and verified zero remaining local user path or device serial hits in tracked files.
 - Tagged release `v0.1.0-nokia72-smp`.
+
+
+## 2027-01-01 — Touch Stage A PASSED on physical Nokia 7.2 (`FT8719 BOOT ID = 0x87 0x19`) & Stage B PRAM/Keyboard implementation
+
+### Verified Touch Stage A on Physical Nokia 7.2 (`boot_b`, commit `c540054`)
+
+- Resolved QUP4 SPI4 8-bit unpacked `QUP_OUTPUT_FIFO` alignment (`(byte as u32) << 24`, matching mainline `spi-qup.c`) and post-reset `QUP_HW_VERSION` read order.
+- Live verified output on physical Nokia 7.2 screen:
+  - `IMG: base=0x80080000 size=0x3a000 relocs=73`
+  - `GCC post: ahb=0x2000c220 spi=0x00000001 cmd=0x00000000 cfg=0x7`
+  - `TLMM pst: g12..15=0x84/0x84/0x84/0x84 r66=0x2c3 i67=0xc3`
+  - `QUP4 @ 0xc178000: ver=0x20070000 st=0x1c op=0xc0 qe=0x0 se=0x0`
+  - `PRE-RESET STATUS: 0x00 (fw_idle=0 rom_idle=1 irq67=1)`, `POST-RESET STATUS: 0x00 (irq67_high=0)`
+  - **`FT8719 BOOT ID: 0x87 0x19 (known_ft8719=true)`**, **`FT8719 SPI TOUCH PROBE PASS`** (CRC-16 Kermit verified), with crisp QWERTY key labels rendered on the `1080×2340` continuous-splash display.

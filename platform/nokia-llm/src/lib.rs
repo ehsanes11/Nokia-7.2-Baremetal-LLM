@@ -17,6 +17,7 @@ pub mod fdt_smp;
 pub mod ft8719;
 pub mod gpt;
 pub mod heap;
+pub mod keyboard;
 pub mod mmu;
 pub mod model_store;
 pub mod qup_spi;

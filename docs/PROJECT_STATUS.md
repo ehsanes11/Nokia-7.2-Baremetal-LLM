@@ -102,6 +102,9 @@
     - `ALL cores (8c)`: prefill **`19.56 tok/s` (`6.43×`)**, decode **`11.82 tok/s` (`6.53×`)**, `match=OK`.
   - **Generated text (32 tokens):** `"Once upon a time, in a land far, far away, there was a magical kingdom called Everia. In Everia, there lived a brave and noble knight named Sir Val"`
   - **Integrity:** `HEAP: peak_live=14,838,715 B peak_blk=16,326,240 B`, `RECLAIM: base=3,291,019 after1=3,291,019 after2=3,291,019 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+- **Executed Touch Stage A (`--features touch-probe`, commit `c540054`) on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`):**
+  - Enabled `gcc_blsp1_ahb_clk` + `gcc_blsp1_qup4_spi_apps_clk` (`4.8 MHz` from `19.2 MHz` XO, `GCC post: ahb=0x2000c220 spi=0x00000001 cmd=0x00000000 cfg=0x7`), configured `TLMM NORTH` `GPIO 12..15` (`blsp_spi4`, `0x84`), `GPIO 66` (`ts_reset`, `0x2c3`), and `GPIO 67` (`ts_irq`, `0xc3`), and brought up `BLSP1 QUP4 SPI` (`0x0c17_8000`, `ver=0x20070000 st=0x1c op=0xc0 qe=0x0 se=0x0`, Mode 1, MSB-aligned 8-bit `QUP_OUTPUT_FIFO`).
+  - Verified live FocalTech FT8719 ROM bootloader response with CRC-16 Kermit: **`FT8719 BOOT ID: 0x87 0x19 (known_ft8719=true)`**, **`FT8719 SPI TOUCH PROBE PASS`**, plus full labeled QWERTY keyboard UI preview rendered on the `1080×2340` continuous-splash display.
 
 ## Active work
 

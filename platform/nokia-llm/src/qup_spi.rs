@@ -13,10 +13,13 @@
 
 #[cfg(target_arch = "aarch64")]
 use crate::ft8719::{
-    encode_command_package, status_is_idle, verify_kermit_crc, BUSY_QUERY_DELAY_US,
-    BUSY_QUERY_TIMEOUT, CS_HIGH_DELAY_US, DATA_CRC_EN, DATA_PACKAGE, DELAY_AFTER_FIRST_BYTE_US,
-    FTS_CMD_READ_ID, FTS_CMD_START1, FTS_CMD_START2, FTS_CMD_START_DELAY_MS, READ_CMD,
-    STATUS_PACKAGE, WRITE_CMD,
+    encode_command_package, encode_pram_ecc_cmd, encode_pram_write_cmd, is_known_ft8719_id,
+    parse_pram_firmware_len, parse_touch_report, pram_ecc_host, status_is_idle, verify_kermit_crc,
+    TouchPoint, BUSY_QUERY_DELAY_US, BUSY_QUERY_TIMEOUT, CS_HIGH_DELAY_US, DATA_CRC_EN,
+    DATA_PACKAGE, DELAY_AFTER_FIRST_BYTE_US, FTS_CMD_READ_ID, FTS_CMD_START1, FTS_CMD_START2,
+    FTS_CMD_START_DELAY_MS, FTS_PRAM_PACKET_SIZE, FTS_REG_CHIP_ID, FTS_REG_CHIP_ID2,
+    FTS_REG_FW_VER, FTS_ROMBOOT_CMD_ECC_FINISH, FTS_ROMBOOT_CMD_ECC_READ,
+    FTS_ROMBOOT_CMD_START_APP, FTS_TOUCH_SPI_PAYLOAD_LEN, READ_CMD, STATUS_PACKAGE, WRITE_CMD,
 };
 #[cfg(target_arch = "aarch64")]
 use crate::mmu::{FOUR_KIB, NOKIA_GCC_BASE, NOKIA_SPI4_QUP_BASE, NOKIA_TLMM_NORTH_BASE};
@@ -171,6 +174,17 @@ pub struct Qup4Diag {
     pub io_modes: u32,
 }
 
+/// Result of a verified FT8719 PRAM upload, hardware ECC match, and firmware boot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PramBootReport {
+    pub boot_id: (u8, u8),
+    pub chip_id: (u8, u8),
+    pub fw_ver: u8,
+    pub code_len: usize,
+    pub host_ecc: u16,
+    pub tp_ecc: u16,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpiTouchError {
     ClockEnableTimeout(&'static str),
@@ -187,6 +201,16 @@ pub enum SpiTouchError {
     },
     FtsCrcMismatch {
         raw: [u8; 4],
+    },
+    InvalidFirmwareHeader,
+    UnexpectedBootId(u8, u8),
+    PramEccTimeout,
+    PramEccMismatch {
+        host: u16,
+        tp: u16,
+    },
+    TouchPacketInvalid {
+        hdr: u8,
     },
     InvalidLength,
 }
@@ -420,6 +444,189 @@ impl QupSpi4Touch {
         self.set_cs_low(false);
         self.delay_us(CS_HIGH_DELAY_US);
         res
+    }
+
+    /// Zero-copy TX-only FocalTech SPI packet sending `prefix` (e.g. `DATA_PACKAGE = 0x3F`),
+    /// waiting `30 us`, and streaming `payload` directly in 16-byte QUP FIFO chunks while
+    /// holding CS0 LOW. Used for up to 4092-byte PRAM packets without stack copies.
+    pub fn fts_spi_write_prefix(&self, prefix: u8, payload: &[u8]) -> Result<(), SpiTouchError> {
+        self.set_cs_low(true);
+        let res = (|| {
+            let mut b0_rx = [0u8; 1];
+            self.qup_fifo_xfer(&[prefix], &mut b0_rx)?;
+            self.delay_us(DELAY_AFTER_FIRST_BYTE_US);
+
+            let mut offset = 0usize;
+            while offset < payload.len() {
+                let chunk = (payload.len() - offset).min(16);
+                let mut tmp_rx = [0u8; 16];
+                self.qup_fifo_xfer(&payload[offset..offset + chunk], &mut tmp_rx[..chunk])?;
+                offset += chunk;
+            }
+            Ok(())
+        })();
+        self.set_cs_low(false);
+        self.delay_us(CS_HIGH_DELAY_US);
+        res
+    }
+
+    /// Zero-copy RX FocalTech SPI `DATA_PACKAGE` (`0x3F`) read of `rx_out.len()` bytes
+    /// (typically payload + 2 trailing Kermit CRC bytes) while holding CS0 LOW.
+    pub fn fts_spi_read_data_pkg(&self, rx_out: &mut [u8]) -> Result<(), SpiTouchError> {
+        if rx_out.is_empty() {
+            return Err(SpiTouchError::InvalidLength);
+        }
+        self.set_cs_low(true);
+        let res = (|| {
+            let mut b0_rx = [0u8; 1];
+            self.qup_fifo_xfer(&[DATA_PACKAGE], &mut b0_rx)?;
+            self.delay_us(DELAY_AFTER_FIRST_BYTE_US);
+
+            let dummy = [0xFFu8; 16];
+            let mut offset = 0usize;
+            while offset < rx_out.len() {
+                let chunk = (rx_out.len() - offset).min(16);
+                self.qup_fifo_xfer(&dummy[..chunk], &mut rx_out[offset..offset + chunk])?;
+                offset += chunk;
+            }
+            Ok(())
+        })();
+        self.set_cs_low(false);
+        self.delay_us(CS_HIGH_DELAY_US);
+        res
+    }
+
+    /// Upload a FocalTech FT8719 PRAM firmware image (`fw_blob`, supplied at
+    /// runtime via ABL initrd), verify hardware PRAM ECC (`0xCC`/`0xCE`/`0xCD`),
+    /// remap & start PRAM (`0x08`), and verify live application firmware ID + version.
+    pub fn fts_upload_and_start_pram(
+        &self,
+        fw_blob: &[u8],
+    ) -> Result<PramBootReport, SpiTouchError> {
+        let code_len =
+            parse_pram_firmware_len(fw_blob).ok_or(SpiTouchError::InvalidFirmwareHeader)?;
+        let fw = &fw_blob[..code_len];
+        let host_ecc = pram_ecc_host(fw);
+
+        // 1. Hardware reset into ROM bootloader & confirm FT8719 Boot ID.
+        self.reset_ft8719(8);
+        let boot_id = self.fts_read_boot_id()?;
+        if !is_known_ft8719_id(boot_id.0, boot_id.1) {
+            return Err(SpiTouchError::UnexpectedBootId(boot_id.0, boot_id.1));
+        }
+
+        // 2. Stream `fw` into PRAM starting at 0x000000 in 4092-byte packets (`0xAE`).
+        let mut pkg = [0u8; 12];
+        let mut offset = 0usize;
+        while offset < fw.len() {
+            let pkt_len = (fw.len() - offset).min(FTS_PRAM_PACKET_SIZE);
+            let cmd = encode_pram_write_cmd(offset as u32, pkt_len as u16);
+            self.fts_wait_idle(false)?;
+            let plen = encode_command_package(WRITE_CMD, &cmd, &mut pkg)
+                .ok_or(SpiTouchError::InvalidLength)?;
+            self.fts_spi_transfer(&pkg[..plen], None)?;
+            self.fts_wait_idle(false)?;
+            self.fts_spi_write_prefix(DATA_PACKAGE, &fw[offset..offset + pkt_len])?;
+            self.delay_us(3_000);
+            offset += pkt_len;
+        }
+
+        // 3. Trigger hardware ECC over `[0, code_len)` (`0xCC`, 7-byte cmd) and poll `0xCE`.
+        let ecc_cmd = encode_pram_ecc_cmd(0, code_len as u32);
+        self.fts_wait_idle(false)?;
+        let elen = encode_command_package(WRITE_CMD, &ecc_cmd, &mut pkg)
+            .ok_or(SpiTouchError::InvalidLength)?;
+        self.fts_spi_transfer(&pkg[..elen], None)?;
+        self.delay_us(3_000);
+
+        let mut ecc_done = false;
+        for _ in 0..100 {
+            self.fts_wait_idle(false)?;
+            let flen = encode_command_package(READ_CMD, &[FTS_ROMBOOT_CMD_ECC_FINISH], &mut pkg)
+                .ok_or(SpiTouchError::InvalidLength)?;
+            self.fts_spi_transfer(&pkg[..flen], None)?;
+            self.fts_wait_idle(false)?;
+            let mut st_buf = [0u8; 3];
+            self.fts_spi_read_data_pkg(&mut st_buf)?;
+            if !verify_kermit_crc(&st_buf) {
+                return Err(SpiTouchError::FtsCrcMismatch {
+                    raw: [st_buf[0], st_buf[1], st_buf[2], 0],
+                });
+            }
+            if st_buf[0] == 0 {
+                ecc_done = true;
+                break;
+            }
+            self.delay_us(1_000);
+        }
+        if !ecc_done {
+            return Err(SpiTouchError::PramEccTimeout);
+        }
+
+        // Read 2-byte big-endian PRAM ECC (`0xCD`).
+        self.fts_wait_idle(false)?;
+        let rlen = encode_command_package(READ_CMD, &[FTS_ROMBOOT_CMD_ECC_READ], &mut pkg)
+            .ok_or(SpiTouchError::InvalidLength)?;
+        self.fts_spi_transfer(&pkg[..rlen], None)?;
+        self.fts_wait_idle(false)?;
+        let mut ecc_buf = [0u8; 4];
+        self.fts_spi_read_data_pkg(&mut ecc_buf)?;
+        if !verify_kermit_crc(&ecc_buf) {
+            return Err(SpiTouchError::FtsCrcMismatch { raw: ecc_buf });
+        }
+        let tp_ecc = u16::from_be_bytes([ecc_buf[0], ecc_buf[1]]);
+        if tp_ecc != host_ecc {
+            return Err(SpiTouchError::PramEccMismatch {
+                host: host_ecc,
+                tp: tp_ecc,
+            });
+        }
+
+        // 4. Remap PRAM and start application firmware (`0x08`).
+        self.fts_wait_idle(false)?;
+        let slen = encode_command_package(WRITE_CMD, &[FTS_ROMBOOT_CMD_START_APP], &mut pkg)
+            .ok_or(SpiTouchError::InvalidLength)?;
+        self.fts_spi_transfer(&pkg[..slen], None)?;
+        // Allow FT8719 application firmware to initialize scan engine.
+        self.delay_us(200_000);
+
+        // 5. Confirm application firmware is running (`(status & 0x81) == 0x01`) and read ID/version.
+        let _ = self.fts_wait_idle(true)?;
+        let idh = self.fts_read_reg_fw(FTS_REG_CHIP_ID)?;
+        let idl = self.fts_read_reg_fw(FTS_REG_CHIP_ID2)?;
+        let fw_ver = self.fts_read_reg_fw(FTS_REG_FW_VER)?;
+
+        Ok(PramBootReport {
+            boot_id,
+            chip_id: (idh, idl),
+            fw_ver,
+            code_len,
+            host_ecc,
+            tp_ecc,
+        })
+    }
+
+    /// Read one live multi-touch report packet from running FT8719 firmware
+    /// (`DATA_PACKAGE 0x3F`, 90 payload bytes + 2 Kermit CRC bytes, matching
+    /// `fts_read(NULL, 0, buf + 1, pnt_buf_size - 1)` in `focaltech_core.c`).
+    pub fn fts_read_touch_packet(
+        &self,
+        out_points: &mut [TouchPoint],
+    ) -> Result<usize, SpiTouchError> {
+        let mut raw = [0u8; FTS_TOUCH_SPI_PAYLOAD_LEN + 2];
+        self.fts_spi_read_data_pkg(&mut raw)?;
+        if !verify_kermit_crc(&raw) {
+            return Err(SpiTouchError::FtsCrcMismatch {
+                raw: [raw[0], raw[1], raw[2], raw[3]],
+            });
+        }
+        parse_touch_report(&raw[..FTS_TOUCH_SPI_PAYLOAD_LEN], out_points)
+            .ok_or(SpiTouchError::TouchPacketInvalid { hdr: raw[0] })
+    }
+
+    /// Public microsecond busy-wait helper for interactive touch polling cadence.
+    pub fn sleep_us(&self, us: u64) {
+        self.delay_us(us);
     }
 
     /// Read one raw `STATUS_PACKAGE` (`[0x05, 0xFF]`) status byte from FT8719.

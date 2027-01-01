@@ -50,7 +50,8 @@ use model_format::{Gguf, Limits};
 use nokia_llm::fdt_smp::parse_smp_topology;
 #[cfg(feature = "touch-probe")]
 use nokia_llm::ft8719::{
-    is_known_ft8719_id, status_is_idle, FTS_REG_CHIP_ID, FTS_REG_CHIP_ID2, FTS_REG_FW_VER,
+    is_known_ft8719_id, status_is_idle, TouchPoint, FTS_REG_CHIP_ID, FTS_REG_CHIP_ID2,
+    FTS_REG_FW_VER,
 };
 #[cfg(any(feature = "emmc-gpt-probe", feature = "emmc-model-loader"))]
 use nokia_llm::gpt::{find_partition_by_name, parse_gpt_header, SECTOR_BYTES};
@@ -65,6 +66,11 @@ use nokia_llm::heap::select_upper_bank_heap;
 use nokia_llm::heap::BoundedHeap;
 #[cfg(feature = "emmc-model-loader")]
 use nokia_llm::heap::LARGE_MODEL_HEAP_BYTES;
+#[cfg(feature = "touch-probe")]
+use nokia_llm::keyboard::{
+    hit_test, key_rect, row_len, top_send_rect, KeyAction, KeyId, KeyRect, PromptBuffer,
+    INPUT_BAR_H, INPUT_BAR_Y, INPUT_BOX_W, INPUT_BOX_X, KB_TOP_Y,
+};
 #[cfg(not(any(
     feature = "emmc-gpt-probe",
     feature = "emmc-model-loader",
@@ -843,85 +849,161 @@ fn draw_label_centered(
 }
 
 #[cfg(feature = "touch-probe")]
-fn draw_keyboard_preview() {
+const KB_BG: [u8; 4] = [0x18, 0x16, 0x14, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_KEY_FILL: [u8; 4] = [0x38, 0x32, 0x2c, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_KEY_ACTIVE: [u8; 4] = [0xC8, 0x88, 0x20, 0xFF]; // bright cyan-amber press highlight
+#[cfg(feature = "touch-probe")]
+const KB_KEY_BORDER: [u8; 4] = [0x88, 0x70, 0x50, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_SEND_FILL: [u8; 4] = [0x40, 0x90, 0x20, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_BAR_FILL: [u8; 4] = [0x24, 0x22, 0x20, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_TEXT_FG: [u8; 4] = [0xF5, 0xF5, 0xF5, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_HINT_FG: [u8; 4] = [0xA0, 0xA0, 0xA0, 0xFF];
+#[cfg(feature = "touch-probe")]
+const KB_DOT_COLOR: [u8; 4] = [0xFF, 0xE0, 0x30, 0xFF];
+
+#[cfg(feature = "touch-probe")]
+fn draw_key_button(fb: &mut [u8], rect: KeyRect, pressed: bool) {
+    let fill = if pressed {
+        KB_KEY_ACTIVE
+    } else if rect.is_accent {
+        KB_SEND_FILL
+    } else {
+        KB_KEY_FILL
+    };
+    fill_rect(fb, rect.x, rect.y, rect.w, rect.h, KB_KEY_BORDER);
+    fill_rect(
+        fb,
+        rect.x + 3,
+        rect.y + 3,
+        rect.w.saturating_sub(6),
+        rect.h.saturating_sub(6),
+        fill,
+    );
+    let scale = if rect.label.len() > 3 { 2 } else { 3 };
+    draw_label_centered(
+        fb,
+        rect.x + 3,
+        rect.y + 3,
+        rect.w.saturating_sub(6),
+        rect.h.saturating_sub(6),
+        rect.label,
+        scale,
+        KB_TEXT_FG,
+    );
+}
+
+#[cfg(feature = "touch-probe")]
+fn draw_input_bar(fb: &mut [u8], prompt: &PromptBuffer, send_pressed: bool) {
+    fill_rect(
+        fb,
+        INPUT_BOX_X,
+        INPUT_BAR_Y,
+        INPUT_BOX_W,
+        INPUT_BAR_H,
+        KB_KEY_BORDER,
+    );
+    fill_rect(
+        fb,
+        INPUT_BOX_X + 2,
+        INPUT_BAR_Y + 2,
+        INPUT_BOX_W - 4,
+        INPUT_BAR_H - 4,
+        KB_BAR_FILL,
+    );
+    if prompt.is_empty() {
+        draw_label_centered(
+            fb,
+            INPUT_BOX_X + 12,
+            INPUT_BAR_Y + 2,
+            INPUT_BOX_W - 24,
+            INPUT_BAR_H - 4,
+            "Tap keys below to type...",
+            2,
+            KB_HINT_FG,
+        );
+    } else {
+        // Show trailing 46 chars (at 2x scale = 16 px/char -> 736 px fits cleanly in 816 px).
+        let text = prompt.as_str();
+        let vis = if text.len() > 46 {
+            &text[text.len() - 46..]
+        } else {
+            text
+        };
+        draw_label_centered(
+            fb,
+            INPUT_BOX_X + 12,
+            INPUT_BAR_Y + 2,
+            INPUT_BOX_W - 24,
+            INPUT_BAR_H - 4,
+            vis,
+            2,
+            KB_TEXT_FG,
+        );
+    }
+    draw_key_button(fb, top_send_rect(), send_pressed);
+}
+
+#[cfg(feature = "touch-probe")]
+fn draw_keyboard_full(prompt: &PromptBuffer, sym_mode: bool, active_key: Option<KeyId>) {
     // SAFETY: Verified Nokia 7.2 continuous-splash Normal-NC framebuffer (`0x9d40_0000`).
     let fb = unsafe { core::slice::from_raw_parts_mut(NOKIA_FB_BASE as *mut u8, FB_BYTES) };
-    // BGRA byte order for `Xrgb8888` (`[B, G, R, 0xFF]`).
-    let bg = [0x18, 0x16, 0x14, 0xFF];
-    let key_fill = [0x38, 0x32, 0x2c, 0xFF];
-    let key_border = [0x88, 0x70, 0x50, 0xFF];
-    let send_fill = [0x40, 0x90, 0x20, 0xFF];
-    let bar_fill = [0x24, 0x22, 0x20, 0xFF];
-    let text_fg = [0xF5, 0xF5, 0xF5, 0xFF];
-    let hint_fg = [0xA0, 0xA0, 0xA0, 0xFF];
-
-    let kb_top = 1580usize;
     fill_rect(
         fb,
         0,
-        kb_top - 110,
+        KB_TOP_Y - 110,
         FB_WIDTH,
-        FB_HEIGHT - (kb_top - 110),
-        bg,
+        FB_HEIGHT - (KB_TOP_Y - 110),
+        KB_BG,
     );
-    // Input bar + SEND button mockup above keyboard
-    fill_rect(fb, 20, kb_top - 96, 820, 76, key_border);
-    fill_rect(fb, 22, kb_top - 94, 816, 72, bar_fill);
-    draw_label_centered(
-        fb,
-        22,
-        kb_top - 94,
-        816,
-        72,
-        "Type prompt to SmolLM2...",
-        2,
-        hint_fg,
-    );
-    fill_rect(fb, 860, kb_top - 96, 200, 76, send_fill);
-    draw_label_centered(fb, 860, kb_top - 96, 200, 76, "SEND", 3, text_fg);
+    draw_input_bar(fb, prompt, active_key == Some(KeyId::TopSend));
 
-    // 4-row QWERTY keyboard with crisp 3x bitmap labels
-    let rows: [&[&str]; 4] = [
-        &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
-        &["A", "S", "D", "F", "G", "H", "J", "K", "L"],
-        &["Z", "X", "C", "V", "B", "N", "M", "DEL"],
-        &["123", "SPACE", ".", "SEND"],
-    ];
-    for (r, keys) in rows.iter().enumerate() {
-        let cols = keys.len();
-        let y = kb_top + r * 170;
-        let pad = 10usize;
-        let total_pad = pad * (cols + 1);
-        let key_w = (FB_WIDTH - total_pad) / cols;
-        let key_h = 150usize;
-        for (c, &label) in keys.iter().enumerate() {
-            let x = pad + c * (key_w + pad);
-            let fill = if r == 3 && c == 3 {
-                send_fill
-            } else {
-                key_fill
-            };
-            fill_rect(fb, x, y, key_w, key_h, key_border);
-            fill_rect(fb, x + 3, y + 3, key_w - 6, key_h - 6, fill);
-            let scale = if label.len() > 3 { 2 } else { 3 };
-            draw_label_centered(
-                fb,
-                x + 3,
-                y + 3,
-                key_w - 6,
-                key_h - 6,
-                label,
-                scale,
-                text_fg,
-            );
+    for row in 0..4 {
+        let cols = row_len(row, sym_mode);
+        for col in 0..cols {
+            if let Some(rect) = key_rect(row, col, sym_mode) {
+                let is_pressed = active_key == Some(KeyId::Grid { row, col });
+                draw_key_button(fb, rect, is_pressed);
+            }
         }
     }
     flush_fb_barrier();
 }
 
 #[cfg(feature = "touch-probe")]
-fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
-    writeln!(console, "\n--- TOUCH STAGE A: FT8719 SPI4 PROBE ---").ok();
+fn draw_keyboard_preview() {
+    let prompt = PromptBuffer::new();
+    draw_keyboard_full(&prompt, false, None);
+}
+
+#[cfg(feature = "touch-probe")]
+fn draw_touch_dot(x: u16, y: u16) {
+    let px = usize::from(x);
+    let py = usize::from(y);
+    if py < FB_TOP_MARGIN_PX + 10 || py + 10 >= INPUT_BAR_Y {
+        return;
+    }
+    // SAFETY: Verified Nokia 7.2 continuous-splash Normal-NC framebuffer (`0x9d40_0000`).
+    let fb = unsafe { core::slice::from_raw_parts_mut(NOKIA_FB_BASE as *mut u8, FB_BYTES) };
+    fill_rect(
+        fb,
+        px.saturating_sub(6),
+        py.saturating_sub(6),
+        12,
+        12,
+        KB_DOT_COLOR,
+    );
+    flush_fb_barrier();
+}
+
+#[cfg(feature = "touch-probe")]
+fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64, fw_initrd: Option<&[u8]>) -> ! {
+    writeln!(console, "\n--- TOUCH STAGE B: FT8719 PRAM + KEYBOARD ---").ok();
     // SAFETY: Verified GCC + TLMM NORTH + QUP4 4 KiB pages are mapped Device-nGnRnE.
     let gcc_pre = unsafe { QupSpi4Touch::peek_gcc() };
     let tlmm_pre = unsafe { QupSpi4Touch::peek_tlmm() };
@@ -929,18 +1011,6 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
         console,
         "GCC pre : vote={:#010x} ahb={:#010x} spi={:#010x}",
         gcc_pre.blsp1_ahb_vote, gcc_pre.blsp1_ahb_cbcr, gcc_pre.qup4_spi_cbcr
-    )
-    .ok();
-    writeln!(
-        console,
-        "GCC rcgr: cmd={:#010x} cfg={:#010x}",
-        gcc_pre.qup4_spi_cmd_rcgr, gcc_pre.qup4_spi_cfg_rcgr
-    )
-    .ok();
-    writeln!(
-        console,
-        "TLMM pre: g12={:#x} g13={:#x} g14={:#x} g15={:#x}",
-        tlmm_pre.gpio12_cfg, tlmm_pre.gpio13_cfg, tlmm_pre.gpio14_cfg, tlmm_pre.gpio15_cfg
     )
     .ok();
     writeln!(
@@ -960,84 +1030,151 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
             fail(console, "QUP4 SPI4 init failed");
         }
     };
-    // SAFETY: Verified GCC + TLMM NORTH pages are mapped Device-nGnRnE.
-    let gcc_post = unsafe { QupSpi4Touch::peek_gcc() };
-    let tlmm_post = unsafe { QupSpi4Touch::peek_tlmm() };
     writeln!(
         console,
-        "GCC post: ahb={:#010x} spi={:#010x} cmd={:#010x} cfg={:#x}",
-        gcc_post.blsp1_ahb_cbcr,
-        gcc_post.qup4_spi_cbcr,
-        gcc_post.qup4_spi_cmd_rcgr,
-        gcc_post.qup4_spi_cfg_rcgr
-    )
-    .ok();
-    writeln!(
-        console,
-        "TLMM pst: g12..15={:#x}/{:#x}/{:#x}/{:#x} r66={:#x} i67={:#x}",
-        tlmm_post.gpio12_cfg,
-        tlmm_post.gpio13_cfg,
-        tlmm_post.gpio14_cfg,
-        tlmm_post.gpio15_cfg,
-        tlmm_post.gpio66_cfg,
-        tlmm_post.gpio67_cfg
-    )
-    .ok();
-    writeln!(
-        console,
-        "QUP4 @ 0xc178000: ver={:#010x} st={:#x} op={:#x} qe={:#x} se={:#x}",
-        qdiag.hw_ver, qdiag.state, qdiag.operational, qdiag.qup_err, qdiag.spi_err
+        "QUP4 @ 0xc178000: ver={:#010x} st={:#x} qe={:#x} se={:#x}",
+        qdiag.hw_ver, qdiag.state, qdiag.qup_err, qdiag.spi_err
     )
     .ok();
     flush_fb_barrier();
 
-    // Step 1: Check FT8719 status BEFORE resetting (detects if FW is already active).
-    match spi.fts_read_status() {
-        Ok(st) => {
-            writeln!(
-                console,
-                "PRE-RESET STATUS: {:#04x} (fw_idle={} rom_idle={} irq67={})",
-                st,
-                u8::from(status_is_idle(st, true)),
-                u8::from(status_is_idle(st, false)),
-                u8::from(spi.irq_pin_high())
-            )
-            .ok();
-            if status_is_idle(st, true) {
-                let id1 = spi.fts_read_reg_fw(FTS_REG_CHIP_ID);
-                let id2 = spi.fts_read_reg_fw(FTS_REG_CHIP_ID2);
-                let ver = spi.fts_read_reg_fw(FTS_REG_FW_VER);
+    // If ABL provided the FT8719 PRAM firmware via `/chosen/linux,initrd`, upload
+    // it to PRAM, verify hardware ECC, start FW, and enter the live keyboard loop.
+    if let Some(fw_bytes) = fw_initrd {
+        writeln!(
+            console,
+            "INITRD FW: {} B -> uploading FT8719 PRAM...",
+            fw_bytes.len()
+        )
+        .ok();
+        flush_fb_barrier();
+        match spi.fts_upload_and_start_pram(fw_bytes) {
+            Ok(rep) => {
+                console.set_colors(Color::GREEN, Color::BLACK);
                 writeln!(
                     console,
-                    "FW ALREADY UP: id={id1:x?} id2={id2:x?} fw_ver={ver:x?}"
+                    "FT8719 PRAM BOOT PASS: id={:#04x}{:02x} fw={:#04x} len={} ecc={:#06x}",
+                    rep.chip_id.0, rep.chip_id.1, rep.fw_ver, rep.code_len, rep.tp_ecc
                 )
                 .ok();
+                console.set_colors(Color::WHITE, Color::BLACK);
+                writeln!(
+                    console,
+                    "LIVE TOUCH KEYBOARD READY (tap keys, SEND logs prompt):"
+                )
+                .ok();
+                flush_fb_barrier();
+
+                let mut prompt = PromptBuffer::new();
+                let mut sym_mode = false;
+                let mut active_key: Option<KeyId> = None;
+                let mut finger_was_down = false;
+                let mut sent_count = 0u32;
+                let mut poll_ticks = 0u32;
+                draw_keyboard_full(&prompt, sym_mode, None);
+
+                let mut pts = [TouchPoint {
+                    id: 0,
+                    event: 0,
+                    x: 0,
+                    y: 0,
+                }; 10];
+
+                loop {
+                    let irq_low = !spi.irq_pin_high();
+                    poll_ticks = poll_ticks.wrapping_add(1);
+                    if irq_low || (finger_was_down && poll_ticks.is_multiple_of(8)) {
+                        if let Ok(n) = spi.fts_read_touch_packet(&mut pts) {
+                            let down_pt = pts[..n].iter().copied().find(|p| p.is_down_or_contact());
+                            if let Some(pt) = down_pt {
+                                if !finger_was_down {
+                                    finger_was_down = true;
+                                    if let Some(hit) = hit_test(pt.x, pt.y, sym_mode) {
+                                        active_key = Some(hit.id);
+                                        match hit.rect.action {
+                                            KeyAction::Char(ch) => {
+                                                prompt.push_ascii(ch);
+                                            }
+                                            KeyAction::Backspace => {
+                                                prompt.pop();
+                                            }
+                                            KeyAction::ToggleSym => {
+                                                sym_mode = !sym_mode;
+                                                active_key = None;
+                                            }
+                                            KeyAction::Send => {
+                                                if !prompt.is_empty() {
+                                                    sent_count += 1;
+                                                    console.set_colors(Color::GREEN, Color::BLACK);
+                                                    writeln!(
+                                                        console,
+                                                        "USER[{sent_count}]: {}",
+                                                        prompt.as_str()
+                                                    )
+                                                    .ok();
+                                                    console.set_colors(Color::WHITE, Color::BLACK);
+                                                    prompt.clear();
+                                                }
+                                            }
+                                        }
+                                        draw_keyboard_full(&prompt, sym_mode, active_key);
+                                    } else {
+                                        draw_touch_dot(pt.x, pt.y);
+                                    }
+                                } else if hit_test(pt.x, pt.y, sym_mode).is_none() {
+                                    draw_touch_dot(pt.x, pt.y);
+                                }
+                            } else if finger_was_down {
+                                finger_was_down = false;
+                                if active_key.is_some() {
+                                    active_key = None;
+                                    draw_keyboard_full(&prompt, sym_mode, None);
+                                }
+                            }
+                        }
+                    }
+                    spi.sleep_us(2_000);
+                }
+            }
+            Err(e) => {
+                console.set_colors(Color::AMBER, Color::BLACK);
+                let qafter = spi.diag();
+                writeln!(
+                    console,
+                    "FT8719 PRAM err: {e:x?} (op={:#x} qe={:#x} se={:#x})",
+                    qafter.operational, qafter.qup_err, qafter.spi_err
+                )
+                .ok();
+                console.set_colors(Color::WHITE, Color::BLACK);
+                draw_keyboard_preview();
+                park()
             }
         }
-        Err(e) => {
-            writeln!(console, "PRE-RESET STATUS err: {e:x?}").ok();
-        }
     }
-    flush_fb_barrier();
 
-    // Step 2: Hardware reset pulse on GPIO 66 (5 ms LOW -> HIGH, 8 ms settle) and read ROM Boot ID.
-    spi.reset_ft8719(8);
-    match spi.fts_read_status() {
-        Ok(st) => {
+    // Fallback Stage A mode when no PRAM firmware initrd is attached.
+    if let Ok(st) = spi.fts_read_status() {
+        writeln!(
+            console,
+            "PRE-RESET STATUS: {:#04x} (fw_idle={} rom_idle={} irq67={})",
+            st,
+            u8::from(status_is_idle(st, true)),
+            u8::from(status_is_idle(st, false)),
+            u8::from(spi.irq_pin_high())
+        )
+        .ok();
+        if status_is_idle(st, true) {
+            let id1 = spi.fts_read_reg_fw(FTS_REG_CHIP_ID);
+            let id2 = spi.fts_read_reg_fw(FTS_REG_CHIP_ID2);
+            let ver = spi.fts_read_reg_fw(FTS_REG_FW_VER);
             writeln!(
                 console,
-                "POST-RESET STATUS: {:#04x} (irq67_high={})",
-                st,
-                u8::from(spi.irq_pin_high())
+                "FW ALREADY UP: id={id1:x?} id2={id2:x?} fw_ver={ver:x?}"
             )
             .ok();
         }
-        Err(e) => {
-            writeln!(console, "POST-RESET STATUS err: {e:x?}").ok();
-        }
     }
-    flush_fb_barrier();
-
+    spi.reset_ft8719(8);
     match spi.fts_read_boot_id() {
         Ok((idh, idl)) => {
             let known = is_known_ft8719_id(idh, idl);
@@ -1050,24 +1187,15 @@ fn run_touch_probe(console: &mut FbConsole<'_>, cntfrq_hz: u64) -> ! {
             if known {
                 console.set_colors(Color::GREEN, Color::BLACK);
                 writeln!(console, "\nFT8719 SPI TOUCH PROBE PASS").ok();
-            } else {
-                console.set_colors(Color::AMBER, Color::BLACK);
-                writeln!(console, "\nUNEXPECTED BOOT ID (SPI LINK ALIVE)").ok();
             }
         }
         Err(e) => {
             console.set_colors(Color::AMBER, Color::BLACK);
-            let qafter = spi.diag();
-            writeln!(
-                console,
-                "FT8719 boot_id err: {e:x?} (op={:#x} qe={:#x} se={:#x})",
-                qafter.operational, qafter.qup_err, qafter.spi_err
-            )
-            .ok();
+            writeln!(console, "FT8719 boot_id err: {e:x?}").ok();
         }
     }
     console.set_colors(Color::WHITE, Color::BLACK);
-    writeln!(console, "KEYBOARD UI LAYOUT PREVIEW BELOW -> PARKED IN WFE").ok();
+    writeln!(console, "NO INITRD FW -> KEYBOARD PREVIEW ONLY (WFE)").ok();
     draw_keyboard_preview();
     park()
 }
@@ -1088,9 +1216,13 @@ pub extern "C" fn rust_main(
     for px in fb_slice[..FB_TOP_MARGIN_BYTES].chunks_exact_mut(4) {
         px.copy_from_slice(&[0, 0, 0, 0xFF]);
     }
+    #[cfg(feature = "touch-probe")]
+    let console_height = (KB_TOP_Y - 110) - FB_TOP_MARGIN_PX;
+    #[cfg(not(feature = "touch-probe"))]
+    let console_height = FB_HEIGHT - FB_TOP_MARGIN_PX;
     let spec = FramebufferSpec {
         width: FB_WIDTH,
-        height: FB_HEIGHT - FB_TOP_MARGIN_PX,
+        height: console_height,
         stride_bytes: FB_STRIDE,
         format: PixelFormat::Xrgb8888,
     };
@@ -1223,7 +1355,26 @@ pub extern "C" fn rust_main(
     run_emmc_gpt_probe(&mut console, cntfrq_hz);
 
     #[cfg(feature = "touch-probe")]
-    run_touch_probe(&mut console, cntfrq_hz);
+    {
+        let fw_slice: Option<&[u8]> = desc.initrd().and_then(|ir| {
+            let ir_end = ir.end().ok()?;
+            let inside_ram = desc
+                .ram()
+                .iter()
+                .any(|b| b.end().is_ok_and(|be| ir.base >= b.base && ir_end <= be));
+            let overlaps_res = desc.reservations().iter().any(|r| {
+                r.range
+                    .is_some_and(|rr| rr.end().is_ok_and(|re| ir.base < re && rr.base < ir_end))
+            });
+            if !inside_ram || overlaps_res || ir.size == 0 || ir.size > 512 * 1024 {
+                return None;
+            }
+            let len = usize::try_from(ir.size).ok()?;
+            // SAFETY: Validated non-reserved mapped RAM range provided by ABL initrd.
+            Some(unsafe { core::slice::from_raw_parts(ir.base as *const u8, len) })
+        });
+        run_touch_probe(&mut console, cntfrq_hz, fw_slice);
+    }
 
     #[cfg(not(any(feature = "emmc-gpt-probe", feature = "touch-probe")))]
     {

@@ -239,3 +239,14 @@ Booted `tmp/nokia-smollm2-360m-emmc-boot.img` directly from `boot_b` on physical
 - `STORE: "SmolLM2-360M-Instruct-Q4_0.gguf" (229,733,280 B, crc32=0x7915076e)`, `448,698` payload sectors streamed from `system_a` → Bank 1 `0x1_1000_0000`, **`EMMC LOAD PASS: 61.8 MiB/s (3,540 ms), CRC32=OK`**, `MODEL: vocab=49152 layers=32 dim=960 load=161,631 us`.
 - Generated text (32 tokens): `"Once upon a time, in a land far, far away, there was a magical kingdom called Everia. In Everia, there lived a brave and noble knight named Sir Val"`.
 - `HEAP: peak_live=14,838,715 B peak_blk=16,326,240 B`, `RECLAIM: base=3,291,019 after1=3,291,019 after2=3,291,019 free_blks=1 ok=true`, `SMP TOKEN PARITY (32/32): PASS`, `NOKIA 7.2 BARE-METAL SMP LLM PASS`.
+
+
+## Touch Stage A — FocalTech FT8719 SPI4 verification — 2027-01-01 (`boot_b`, commit `c540054`)
+
+Verified directly on physical Nokia 7.2 (`DDV_sprout`, SDM660) via `--features touch-probe` (10 surgical 4 KiB Device-nGnRnE MMIO pages: 3 GCC + 6 TLMM NORTH + 1 QUP4 SPI):
+
+- `IMG: base=0x80080000 size=0x3a000 relocs=73`
+- **GCC clocks (`0x0010_0000`):** `GCC post: ahb=0x2000c220 spi=0x00000001 cmd=0x00000000 cfg=0x7` (`blsp1_qup4_spi_apps_clk` running at exact `4.8 MHz` from `19.2 MHz` XO, `CLK_OFF = 0`).
+- **TLMM NORTH (`0x0390_0000`):** `TLMM pst: g12..15=0x84/0x84/0x84/0x84` (`blsp_spi4`, func 1, 6 mA, no-pull), `r66=0x2c3` (`GPIO 66` reset output), `i67=0xc3` (`GPIO 67` IRQ input pull-up).
+- **BLSP1 QUP4 SPI (`0x0c17_8000`):** `ver=0x20070000 st=0x1c op=0xc0 qe=0x0 se=0x0` (SPI Mode 1, `CPOL=0`, `CPHA=1`, MSB-aligned 8-bit `QUP_OUTPUT_FIFO` `(byte << 24)`).
+- **FocalTech FT8719 (`0-flash PRAM`):** `PRE-RESET STATUS: 0x00 (fw_idle=0 rom_idle=1 irq67=1)`, `POST-RESET STATUS: 0x00 (irq67_high=0)`, **`FT8719 BOOT ID: 0x87 0x19 (known_ft8719=true)`**, **`FT8719 SPI TOUCH PROBE PASS`** (CRC-16 Kermit verified).
