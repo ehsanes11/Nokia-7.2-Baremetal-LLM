@@ -2,13 +2,18 @@
 
 Freestanding `#![no_std]` AArch64 Rust LLM inference runtime running directly on **physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660)** hardware — zero Linux kernel, zero Android userspace, zero GIC/IRQ/clock/PMIC driver hacks.
 
-> **Status: WORKING STANDALONE BARE-METAL AI POCKET CHAT ON PHYSICAL SILICON (`v0.2.0-ai-chat`, 2027-01-01).** Physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660) boots directly from `boot_b` with **zero Android and zero Linux**, brings up **all 8/8 Kryo 260 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, enables XPU-safe EL1 identity MMU + I/D-caches, loads `SmolLM2-360M-Instruct-Q4_0.gguf` (`219.09 MiB`) from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2) at **`61.8 MiB/s`**, uploads FocalTech FT8719 PRAM firmware over bare-metal `BLSP1 QUP4 SPI4` (`0x0c17_8000`, `4.8 MHz`), and drives a **flicker-free dark touchscreen AI chat UI (`1080×2340`)** with on-screen QWERTY/`123` keyboard, live word-by-word ChatML token streaming, and real-time `tok/s` telemetry!
-> - **Standalone AI Touch Chat (`--features ai-chat`, commit `b46f0ae`):** Verified working on physical Nokia 7.2 silicon (`tmp/nokia-ai-chat-boot.img`, `boot_b` + `SmolLM2-360M-Instruct-Q4_0` on `system_a` + runtime FT8719 PRAM initrd — proprietary touch FW is never committed to git).
-> - **`SmolLM2-360M-Instruct-Q4_0.gguf` (`219.09 MiB`, 32 layers, `dim=960`, loaded from eMMC `system_a`)** at **`11.82 tok/s` decode (`6.53×`)** and **`19.56 tok/s` prefill (`6.43×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
-> - **`SmolLM2-135M-Instruct-Q4_0.gguf` (`87.64 MiB`, 30 layers, `dim=576`, loaded from eMMC `system_a`)** at **`32.31 tok/s` decode (`6.34×`)** and **`54.69 tok/s` prefill (`6.19×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
-> - **`stories15M-q4_0.gguf` (`18.19 MiB`, 6 layers, `dim=288`, zero-copy initrd)** at **`278.90 tok/s` decode (`5.42×`)** and **`801.15 tok/s` prefill (`5.23×`)** (`64/64 SMP TOKEN PARITY: PASS`, zero-leak reclamation)
+> **Status: WORKING STANDALONE BARE-METAL AI POCKET CHAT UP TO `SmolLM2-1.7B` ON PHYSICAL SILICON (`v0.2.0-ai-chat`, 2027-01-01).** Physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660) boots directly from `boot_b` with **0% Android and 0% Linux**, brings up **all 8/8 Kryo 260 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, enables XPU-safe EL1 identity MMU + I/D-caches, streams up to ~1 GiB GGUF weights from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2) into upper Bank 1 (`0x1_1800_0000`), uploads FocalTech FT8719 0-Flash PRAM firmware over bare-metal `BLSP1 QUP4 SPI4` (`0x0c17_8000`, `ver=0x20070000`, `BOOT ID 0x87 0x19`), and drives a **flicker-free dark touchscreen AI chat UI (`1080×2340`)** with live word-by-word ChatML token streaming and real-time `tok/s` telemetry!
 
-## Verified Physical Nokia 7.2 Results
+## Physical Nokia 7.2 8-Core Bare-Metal Scoreboard (`Q4_0`, `aarch64-neon`, 0% Android/Linux)
+
+| Model | Size & Storage Load | Prefill (8c) | Decode (8c) | Scaling / Parity |
+|---|---|---:|---:|---|
+| **`SmolLM2-1.7B-Instruct-Q4_0.gguf`** (`24L`, `dim=2048`, `256 MiB` heap, `KvType::F16`, split `Q8_0` layers / `Q8_K` tied `Q6_K` head) | `947.83 MiB` (`993,874,912 B`), eMMC `16,681 ms @ 56.8 MiB/s`, `CRC32=OK` | — *(interactive)* | **`2.4 tok/s`** *(live touch chat)* | Live 8-core standalone chat PASS (`16/16` F16/F32 host parity) |
+| **`SmolLM2-360M-Instruct-Q4_0.gguf`** (`32L`, `dim=960`) | `219.09 MiB` (`229,733,280 B`), eMMC `3,540 ms @ 61.8 MiB/s`, `CRC32=OK` | **`19.56 tok/s`** | **`11.82 tok/s`** bench / **`11.5 tok/s`** *(live touch chat)* | **`6.53×`** decode, `32/32 PASS`, zero-leak |
+| **`SmolLM2-135M-Instruct-Q4_0.gguf`** (`30L`, `dim=576`) | `87.64 MiB` (`91,893,088 B`), eMMC `1,419 ms @ 61.7 MiB/s`, `CRC32=OK` | **`54.69 tok/s`** | **`32.31 tok/s`** | **`6.34×`** decode, `32/32 PASS`, zero-leak |
+| **`stories15M-q4_0.gguf`** (`6L`, `dim=288`) | `18.19 MiB` (`19,077,344 B`), zero-copy ABL `initrd` | **`801.15 tok/s`** | **`278.90 tok/s`** | **`5.42×`** decode, `64/64 PASS`, zero-leak |
+
+## Verified Physical Nokia 7.2 Details
 
 ### 1. `SmolLM2-360M-Instruct-Q4_0.gguf` (32 tokens, loaded from internal eMMC `system_a` via 64-bit ADMA2)
 
@@ -57,10 +62,13 @@ Measured directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660, `CNTFRQ_
 
 ### 4. Standalone Bare-Metal AI Touch Chat (`--features ai-chat`, `v0.2.0-ai-chat`)
 
-Verified working directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660) booted from `boot_b` (`commit b46f0ae`, `image_size=0x15b000`, `1757/1757 R_AARCH64_RELATIVE`, 12 surgical 4 KiB Device-nGnRnE MMIO pages across `SDHCI1` + `GCC` + `TLMM NORTH` + `BLSP1 QUP4 SPI4`):
-- **Bare-metal touch stack:** Enables `gcc_blsp1_ahb_clk` + `gcc_blsp1_qup4_spi_apps_clk` (`4.8 MHz` from `19.2 MHz` XO), configures `TLMM NORTH` `GPIO 12..15` (`blsp_spi4`), `GPIO 66` (`ts_reset`), and `GPIO 67` (`ts_irq`), talks SPI Mode 1 to FocalTech FT8719 (`BOOT ID = 0x87 0x19`, CRC-16 Kermit), uploads user-supplied FT8719 PRAM firmware passed via ABL `initrd` (never stored in git), and polls live capacitive touch coordinates.
-- **Flicker-free dark chat UI (`1080×2340`, below `104 px` notch margin):** Rounded-corner dark QWERTY/`123` keyboard (`CLR`, `DEL`, `SPACE`, `.`, `SEND`), `TouchDebouncer` (`3`-poll release confirmation), surgical single-key redraws (`redraw_single_key`) + revision-tracked input box (`redraw_input_box`), compact status bar (`SmolLM2-360M | 8 cores` + `READY` / `THINKING...` / live `tok/s`), and bounded scrollable word-wrapping chat viewport (`USER:` / `AI:`).
-- **Live 8-core ChatML streaming:** Tapping `SEND` formats the prompt with exact SmolLM2 ChatML special token IDs (`<|im_start|>` / `<|im_end|>`), executes 8-core `aarch64-neon` prefill + autoregressive decode (`context_len = 384`, up to `160` reply tokens) on `SmolLM2-360M-Instruct-Q4_0.gguf` loaded from `system_a`, streams decoded UTF-8 chunks live into the chat area, updates `tok/s`, reclaims the session heap cleanly, and returns immediately to responsive touch polling.
+Verified working directly on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660) booted from `boot_b` (`commits b46f0ae..00def5b`, `image_size=0x15d000`, `1790/1790 R_AARCH64_RELATIVE`, 12 surgical 4 KiB Device-nGnRnE MMIO pages across `SDHCI1` + `GCC` + `TLMM NORTH` + `BLSP1 QUP4 SPI4`):
+- **Bare-metal FT8719 0-Flash PRAM touch driver:** Enables `gcc_blsp1_ahb_clk` + `gcc_blsp1_qup4_spi_apps_clk` (`4.8 MHz` from `19.2 MHz` XO), configures `TLMM NORTH` `GPIO 12..15` (`blsp_spi4`), `GPIO 66` (`ts_reset`), and `GPIO 67` (`ts_irq`), talks SPI Mode 1 over `BLSP1 QUP4 SPI4` (`0x0c17_8000`, `ver=0x20070000`, `BOOT ID = 0x87 0x19`, CRC-16 Kermit), uploads user-supplied FT8719 PRAM firmware passed via ABL `initrd` (kept strictly gitignored in `tmp/`), and polls live capacitive touch coordinates.
+- **Flicker-free modern dark ChatML UI (`1080×2340`, below `104 px` notch margin):** Rounded-corner dark QWERTY + `123`/`ABC` + `DEL` + `SPACE` + `?` + `.` + `CLR` + `SEND` keycaps, `TouchDebouncer` (`3`-poll release confirmation), surgical dirty-key (`redraw_single_key`) & dirty-bar (`redraw_input_box`) redraws with `dmb sy; dsb sy`, compact status bar (`SmolLM2-1.7B` / `SmolLM2-360M | 8 cores` + `READY` / `THINKING...` / live `tok/s`), and bounded scrollable word-wrapping chat viewport (`USER:` / `AI:`) with live `Utf8Stream` token streaming.
+- **Live physical silicon chat results (8 cores, zero Android/Linux):**
+  - **`SmolLM2-360M-Instruct-Q4_0.gguf`:** **`11.5 tok/s`** live streaming touch chat (`system_a` loaded in `3,540 ms @ 61.8 MiB/s`).
+  - **`SmolLM2-1.7B-Instruct-Q4_0.gguf` (`947.83 MiB`):** **`2.4 tok/s`** live streaming touch chat (`system_a` loaded in `16,681 ms @ 56.8 MiB/s`, `CRC32=OK`, `256 MiB` Bank 1 heap at `0x1_0000_0000`, stacks at `0x1_1000_0000`, model at `0x1_1800_0000`, `KvType::F16` with `192 MiB` session budget, and split `Q8_0` layers / `Q8_K` tied `Q6_K` output head in `inference-core`).
+- **4096-byte sparse-flash alignment:** `scripts/pack-emmc-model.sh` pads `BMLLMGGF` images to a 4096-byte multiple (trailing zeros) so `fastboot` sparse flashing works cleanly for `>512 MiB` models up to `2560 MiB`.
 
 ### Also Validated on Bare-Metal QEMU `virt` (`-cpu cortex-a57`, EL1 MMU + I/D-caches ON)
 - `stories260K.gguf` (`F32`, 1.13 MiB): 24/24 exact tokens, NEON `249.44 tok/s` vs Scalar `126.90 tok/s`, zero-leak PASS.
