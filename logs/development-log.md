@@ -409,3 +409,22 @@ Rust setup and compile-only checks passed. No unit tests, scalar inference, kern
   - `QUP4 @ 0xc178000: ver=0x20070000 st=0x1c op=0xc0 qe=0x0 se=0x0`
   - `PRE-RESET STATUS: 0x00 (fw_idle=0 rom_idle=1 irq67=1)`, `POST-RESET STATUS: 0x00 (irq67_high=0)`
   - **`FT8719 BOOT ID: 0x87 0x19 (known_ft8719=true)`**, **`FT8719 SPI TOUCH PROBE PASS`** (CRC-16 Kermit verified), with crisp QWERTY key labels rendered on the `1080×2340` continuous-splash display.
+
+
+## 2027-01-01 — Touch Stage B & Stage C PASSED on physical Nokia 7.2 (`v0.2.0-ai-chat` Standalone Bare-Metal AI Pocket Chat)
+
+### Verified Touch Stage B on Physical Nokia 7.2 (`boot_b`, commit `fe1c185`)
+
+- Implemented FocalTech FT8719 PRAM upload (`0xAE`/`0xCC`/`0xCE`/`0xCD`/`0x08` + hardware ECC check) and 90-byte capacitive touch packet polling over bare-metal `BLSP1 QUP4 SPI4` (`0x0c17_8000`, `4.8 MHz`).
+- Verified live FT8719 touchscreen typing on physical Nokia 7.2 silicon using user-supplied PRAM firmware passed via gitignored ABL `--ramdisk` (proprietary touch firmware is never committed to git).
+
+### Verified Touch Stage C — Standalone Bare-Metal AI Chat on Physical Nokia 7.2 (`boot_b`, commit `b46f0ae`)
+
+- Added flicker-free `#![no_std]` `#![forbid(unsafe_code)]` dark chat UI renderer (`platform/nokia-llm/src/chat_ui.rs`) and `TouchDebouncer` + monotonic `PromptBuffer::revision()` dirty tracking (`platform/nokia-llm/src/keyboard.rs`):
+  - Eliminated Stage B redraw flicker via surgical `redraw_single_key` + revision-tracked `redraw_input_box` + `dmb sy; dsb sy` Normal-NC framebuffer barrier.
+  - Rounded-corner dark keycaps (`QWERTY` + `123`/`ABC` + `DEL` + `SPACE` + `.` + `CLR` + `SEND`), top status bar (`SmolLM2-360M | 8 cores` + `READY`/`THINKING...`/`tok/s`), and bounded scrollable word-wrapping `USER:` / `AI:` viewport (`y = 168..1464`, strictly below the `104 px` teardrop notch margin).
+- Wired `--features ai-chat` in `platform/nokia-llm/src/main.rs`:
+  - Maps all 12 verified 4 KiB Device-nGnRnE MMIO pages (`SDHCI1` ×2, `GCC` ×3, `TLMM NORTH` ×6, `SPI4 QUP` ×1) inside the existing 3 L2 MMIO slots, preserving all XPU carveout exclusions.
+  - Boots 8/8 cores via PSCI 1.0 SMC, loads `SmolLM2-360M-Instruct-Q4_0.gguf` from `system_a` into Bank 1 (`0x1_1000_0000`) via 64-bit ADMA2, uploads FT8719 PRAM from ABL `initrd`, formats `SEND` prompts with exact SmolLM2 ChatML special token IDs (`<|im_start|>`/`<|im_end|>`), streams 8-core `aarch64-neon` replies live into the chat window via `Utf8Stream`, updates `tok/s`, reclaims session heap cleanly, and returns immediately to touch polling.
+- Packed & verified `tmp/nokia-ai-chat-boot.img` (`2,396,160 B`, `image_size=0x15b000`, `1757/1757 R_AARCH64_RELATIVE`, `ramdisk=131,072 B` exact FT8719 FW match, SHA-256 `a80a47195daf38d3e29dc43b9718bfa206a5598a5301272757590f80c0a8a2f0`) and confirmed working on physical Nokia 7.2 silicon (`boot_b`, leaving `system_a` untouched).
+- Tagged release `v0.2.0-ai-chat`.

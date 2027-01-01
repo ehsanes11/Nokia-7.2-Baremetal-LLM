@@ -1,10 +1,10 @@
 # Project status
 
-**Current phase:** **RELEASE-READY — 8-CORE BARE-METAL SMP LLM FROM INTERNAL eMMC VERIFIED UP TO `SmolLM2-360M` ON PHYSICAL NOKIA 7.2 (SDM660)** — `platform/nokia-llm` booted directly from `boot_b`, read live GPT + `229.7 MB` `SmolLM2-360M-Instruct-Q4_0.gguf` from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2) at **`61.8 MiB/s` (`3,540 ms`, `CRC32=OK`)**, brought up **all 8/8 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, and achieved **`11.82 tok/s` decode (`6.53×`)** and **`19.56 tok/s` prefill (`6.43×`)** (`32/32 SMP TOKEN PARITY: PASS`, zero-leak reclamation) — alongside **`SmolLM2-135M-Instruct-Q4_0.gguf` (`54.69 / 32.31 tok/s`, `6.34×`)** and **`stories15M-q4_0.gguf` (`801.15 / 278.90 tok/s`, `5.42×`)**
+**Current phase:** **STANDALONE BARE-METAL AI POCKET CHAT VERIFIED ON PHYSICAL NOKIA 7.2 SILICON (`v0.2.0-ai-chat`)** — `platform/nokia-llm` (`--features ai-chat`, commit `b46f0ae`) booted directly from `boot_b` on physical Nokia 7.2 (`DDV_sprout`, Qualcomm SDM660) with zero Android and zero Linux: brought up **all 8/8 cores (4 Gold + 4 Silver)** via PSCI 1.0 SMC, loaded `229.7 MB` `SmolLM2-360M-Instruct-Q4_0.gguf` from internal eMMC (`system_a`, `/soc/sdhci@c0c4000`, 64-bit ADMA2, `61.8 MiB/s`, `CRC32=OK`), uploaded FocalTech FT8719 PRAM firmware over bare-metal `BLSP1 QUP4 SPI4` (`0x0c17_8000`, `4.8 MHz`), and ran the flicker-free dark touchscreen chat UI + QWERTY/`123` keyboard with live word-by-word 8-core ChatML streaming and `tok/s` status telemetry.
 
-**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) across `stories15M-q4_0` (`801.15 / 278.90 tok/s`), `SmolLM2-135M-Instruct-Q4_0` from eMMC (`54.69 / 32.31 tok/s`, `6.34×`), and `SmolLM2-360M-Instruct-Q4_0` from eMMC (`19.56 / 11.82 tok/s`, `6.53×`)**
+**Verified milestones:** Phase 0–2 complete; portable `no_std` crates + QEMU `virt` real open-weight LLM inference validated; **all 5 Nokia 7.2 hardware gates closed** via `platform/nokia-probe`; **8-core PSCI 1.0 SMP bare-metal LLM inference verified on physical Nokia 7.2 (SDM660) across `stories15M-q4_0` (`801.15 / 278.90 tok/s`), `SmolLM2-135M-Instruct-Q4_0` from eMMC (`54.69 / 32.31 tok/s`, `6.34×`), and `SmolLM2-360M-Instruct-Q4_0` from eMMC (`19.56 / 11.82 tok/s`, `6.53×`)**; **Touch Stage A (`FT8719 BOOT ID = 0x87 0x19`), Touch Stage B (live FT8719 PRAM + QWERTY touch keyboard), and Touch Stage C (`--features ai-chat` standalone bare-metal AI pocket chat) all verified working on physical Nokia 7.2 silicon.**
 
-**Last updated:** 2026-12-31
+**Last updated:** 2027-01-01
 
 ## Completed work
 
@@ -105,10 +105,17 @@
 - **Executed Touch Stage A (`--features touch-probe`, commit `c540054`) on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`):**
   - Enabled `gcc_blsp1_ahb_clk` + `gcc_blsp1_qup4_spi_apps_clk` (`4.8 MHz` from `19.2 MHz` XO, `GCC post: ahb=0x2000c220 spi=0x00000001 cmd=0x00000000 cfg=0x7`), configured `TLMM NORTH` `GPIO 12..15` (`blsp_spi4`, `0x84`), `GPIO 66` (`ts_reset`, `0x2c3`), and `GPIO 67` (`ts_irq`, `0xc3`), and brought up `BLSP1 QUP4 SPI` (`0x0c17_8000`, `ver=0x20070000 st=0x1c op=0xc0 qe=0x0 se=0x0`, Mode 1, MSB-aligned 8-bit `QUP_OUTPUT_FIFO`).
   - Verified live FocalTech FT8719 ROM bootloader response with CRC-16 Kermit: **`FT8719 BOOT ID: 0x87 0x19 (known_ft8719=true)`**, **`FT8719 SPI TOUCH PROBE PASS`**, plus full labeled QWERTY keyboard UI preview rendered on the `1080×2340` continuous-splash display.
+- **Executed Touch Stage B (`--features touch-probe` + runtime FT8719 PRAM initrd, commit `fe1c185`) on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`):**
+  - Uploaded user-supplied FT8719 PRAM firmware (supplied strictly via gitignored ABL `--ramdisk`, never stored in git) over bare-metal `BLSP1 QUP4 SPI4` (`0xAE`/`0xCC`/`0xCE`/`0xCD`/`0x08` + hardware ECC check), started touch firmware, and verified live 90-byte capacitive touch packet polling driving the on-screen QWERTY/`123` keyboard.
+- **Executed Touch Stage C — Standalone Bare-Metal AI Pocket Chat (`--features ai-chat`, commit `b46f0ae`, `tmp/nokia-ai-chat-boot.img`) on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`):**
+  - Verified working on physical Nokia 7.2 silicon with **zero Android and zero Linux**: maps all 12 verified 4 KiB Device-nGnRnE MMIO pages (`SDHCI1` ×2, `GCC` ×3, `TLMM NORTH` ×6, `SPI4 QUP` ×1) in 3 L2 slots while keeping TrustZone/Hyp/Modem/ADSP/CDSP/WLAN carveouts unmapped.
+  - Boots 8/8 cores via PSCI 1.0 SMC, loads `SmolLM2-360M-Instruct-Q4_0.gguf` from `system_a` into Bank 1 (`0x1_1000_0000`) via 64-bit ADMA2 (`61.8 MiB/s`, `CRC32=OK`), uploads FT8719 PRAM firmware from ABL `initrd`, and opens the flicker-free dark touchscreen chat UI (`platform/nokia-llm/src/chat_ui.rs` + `keyboard.rs`).
+  - Eliminated Stage B redraw flicker via surgical `redraw_single_key` + revision-tracked `redraw_input_box` + `TouchDebouncer` (`3`-poll release confirmation) + `dmb sy; dsb sy` Normal-NC barrier.
+  - On `SEND`, encodes exact SmolLM2 ChatML special token IDs (`<|im_start|>` / `<|im_end|>`), runs 8-core `aarch64-neon` prefill + decode (`context_len = 384`, up to `160` tokens), streams decoded UTF-8 tokens live into the scrollable `USER:` / `AI:` viewport, updates live `tok/s` in the status bar, reclaims session heap cleanly, and returns immediately to responsive touch polling.
 
 ## Active work
 
-- Explore larger open-weight models inside the verified 3,072 MiB `system_a` eMMC store and ~3.96 GiB Bank 1 DRAM (e.g., 0.5B–1.5B Q4_0 GGUF models, interactive prompt input / USB/touch/UART console, and further NEON matvec optimization).
+- Explore larger open-weight models inside the verified 3,072 MiB `system_a` eMMC store and ~3.96 GiB Bank 1 DRAM (e.g., 0.5B–1.5B Q4_0 GGUF models), multi-turn conversation history within bounded context, and further NEON matvec optimization.
 
 ## Test and validation results
 

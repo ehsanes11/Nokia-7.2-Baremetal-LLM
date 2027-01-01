@@ -250,3 +250,12 @@ Verified directly on physical Nokia 7.2 (`DDV_sprout`, SDM660) via `--features t
 - **TLMM NORTH (`0x0390_0000`):** `TLMM pst: g12..15=0x84/0x84/0x84/0x84` (`blsp_spi4`, func 1, 6 mA, no-pull), `r66=0x2c3` (`GPIO 66` reset output), `i67=0xc3` (`GPIO 67` IRQ input pull-up).
 - **BLSP1 QUP4 SPI (`0x0c17_8000`):** `ver=0x20070000 st=0x1c op=0xc0 qe=0x0 se=0x0` (SPI Mode 1, `CPOL=0`, `CPHA=1`, MSB-aligned 8-bit `QUP_OUTPUT_FIFO` `(byte << 24)`).
 - **FocalTech FT8719 (`0-flash PRAM`):** `PRE-RESET STATUS: 0x00 (fw_idle=0 rom_idle=1 irq67=1)`, `POST-RESET STATUS: 0x00 (irq67_high=0)`, **`FT8719 BOOT ID: 0x87 0x19 (known_ft8719=true)`**, **`FT8719 SPI TOUCH PROBE PASS`** (CRC-16 Kermit verified).
+
+
+## Touch Stage B & Stage C — Live FT8719 PRAM Keyboard & Standalone Bare-Metal AI Chat — 2027-01-01 (`boot_b`, commits `fe1c185`, `b46f0ae`)
+
+Verified directly on physical Nokia 7.2 (`DDV_sprout`, SDM660, `boot_b`, zero Android / zero Linux):
+- **Touch Stage B (`--features touch-probe`, commit `fe1c185`):** Uploaded user-supplied FocalTech FT8719 PRAM firmware (passed at runtime via gitignored ABL `--ramdisk`, never stored in git) over bare-metal `BLSP1 QUP4 SPI4` (`0x0c17_8000`, `4.8 MHz`), verified hardware ECC and started firmware, and confirmed live 90-byte capacitive touch polling driving the on-screen QWERTY/`123` keyboard.
+- **Touch Stage C — Standalone Bare-Metal AI Pocket Chat (`--features ai-chat`, commit `b46f0ae`, `tmp/nokia-ai-chat-boot.img`):**
+  - **Binary & MMU contract:** `text_offset=0x80000`, `image_size=0x15b000`, `1757/1757 R_AARCH64_RELATIVE`, 12 surgical 4 KiB Device-nGnRnE MMIO pages (`SDHCI1` `0x0c0c_4000` / `0x0c0c_5000`, `GCC` ×3, `TLMM NORTH` ×6, `BLSP1 QUP4 SPI4` `0x0c17_8000`) in 3 L2 slots; all TrustZone/Hyp/Modem/ADSP/CDSP/WLAN static carveouts left unmapped.
+  - **Combined hardware pipeline verified working on physical silicon:** 8/8 PSCI 1.0 SMP cores (`4G+4S`) + read-only 64-bit ADMA2 eMMC load of `SmolLM2-360M-Instruct-Q4_0.gguf` from `system_a` into Bank 1 (`0x1_1000_0000`) + FT8719 PRAM upload from ABL `initrd` + flicker-free dark chat UI (`1080×2340`, `Xrgb8888`, `stride=4320`, below `104 px` notch margin) with surgical single-key redraws, `TouchDebouncer`, ChatML prompt encoding (`<|im_start|>`/`<|im_end|>`), live word-by-word 8-core token streaming, `tok/s` status telemetry, and zero-leak session reclamation between prompts.
