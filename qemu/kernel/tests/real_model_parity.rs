@@ -217,3 +217,104 @@ fn smollm2_135m_instruct_q4_0_against_checked_in_vector() {
         expected_generated.len(),
     );
 }
+
+#[test]
+#[ignore = "requires models/SmolLM2-1.7B-Instruct-Q4_0.gguf downloaded with user approval"]
+fn smollm2_1_7b_instruct_q4_0_loads_and_generates() {
+    let root = repo_root();
+    let model_path = root.join("models/SmolLM2-1.7B-Instruct-Q4_0.gguf");
+    let model_bytes = fs::read(&model_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", model_path.display()));
+
+    let gguf = Gguf::parse(&model_bytes, &Limits::default()).expect("GGUF parse");
+    let tokenizer = Tokenizer::from_gguf(&gguf).expect("tokenizer load");
+    let model = Model::load(&gguf).expect("Model::load");
+
+    // Test exact ChatML prompt used by platform/nokia-llm `ai-chat`.
+    let im_start = tokenizer.token_id("<|im_start|>").expect("im_start");
+    let im_end = tokenizer.token_id("<|im_end|>").expect("im_end");
+    let mut encoded = Vec::new();
+    encoded.push(im_start);
+    tokenizer
+        .encode(
+            "system\nYou are a helpful, concise AI assistant.",
+            false,
+            200,
+            &mut encoded,
+        )
+        .unwrap();
+    encoded.push(im_end);
+    tokenizer.encode("\n", false, 200, &mut encoded).unwrap();
+    encoded.push(im_start);
+    tokenizer
+        .encode(
+            "user\nWhat is the capital of France?",
+            false,
+            200,
+            &mut encoded,
+        )
+        .unwrap();
+    encoded.push(im_end);
+    tokenizer.encode("\n", false, 200, &mut encoded).unwrap();
+    encoded.push(im_start);
+    tokenizer
+        .encode("assistant\n", false, 200, &mut encoded)
+        .unwrap();
+
+    let mut ticks = 0u64;
+    let mut clock = || {
+        ticks += 1;
+        ticks
+    };
+    let opts_f16 = SessionOptions {
+        context_len: 384,
+        max_bytes: 192 * 1024 * 1024,
+        kv_type: KvType::F16,
+    };
+    let run_f16 = run_bounded_session(
+        &model,
+        &tokenizer,
+        opts_f16,
+        &encoded,
+        15,
+        &Scalar,
+        &InlinePool,
+        &mut clock,
+    )
+    .expect("F16 bounded session run");
+    let text_f16 = String::from_utf8_lossy(&run_f16.decoded);
+    println!(
+        "[HOST SMOLLM2-1.7B F16-KV] tokens={:?}\n  reply: {text_f16:?}",
+        run_f16.generated_tokens
+    );
+
+    let opts_f32 = SessionOptions {
+        context_len: 128,
+        max_bytes: 192 * 1024 * 1024,
+        kv_type: KvType::F32,
+    };
+    let run_f32 = run_bounded_session(
+        &model,
+        &tokenizer,
+        opts_f32,
+        &encoded,
+        15,
+        &Scalar,
+        &InlinePool,
+        &mut clock,
+    )
+    .expect("F32 bounded session run");
+    let text_f32 = String::from_utf8_lossy(&run_f32.decoded);
+    println!(
+        "[HOST SMOLLM2-1.7B F32-KV] tokens={:?}\n  reply: {text_f32:?}",
+        run_f32.generated_tokens
+    );
+    assert!(
+        text_f16.contains("Paris"),
+        "expected coherent answer containing 'Paris', got: {text_f16:?}"
+    );
+    assert_eq!(
+        run_f16.generated_tokens, run_f32.generated_tokens,
+        "F16 KV and F32 KV diverged on SmolLM2-1.7B"
+    );
+}

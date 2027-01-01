@@ -1893,15 +1893,24 @@ pub extern "C" fn rust_main(
         let load_t0 = read_cntvct_el0();
         let gguf = match Gguf::parse(model_bytes, &Limits::default()) {
             Ok(g) => g,
-            Err(_) => fail(&mut console, "GGUF parse failed"),
+            Err(e) => {
+                writeln!(&mut console, "GGUF err: {e:?}").ok();
+                fail(&mut console, "GGUF parse failed");
+            }
         };
         let tokenizer = match Tokenizer::from_gguf(&gguf) {
             Ok(t) => t,
-            Err(_) => fail(&mut console, "Tokenizer::from_gguf failed"),
+            Err(e) => {
+                writeln!(&mut console, "Tokenizer err: {e:?}").ok();
+                fail(&mut console, "Tokenizer::from_gguf failed");
+            }
         };
         let model = match Model::load(&gguf) {
             Ok(m) => m,
-            Err(_) => fail(&mut console, "Model::load failed"),
+            Err(e) => {
+                writeln!(&mut console, "Model::load err: {e:?}").ok();
+                fail(&mut console, "Model::load failed");
+            }
         };
         let load_us =
             ticks_to_us(read_cntvct_el0().saturating_sub(load_t0), cntfrq_hz).unwrap_or(0);

@@ -1094,9 +1094,54 @@ impl<'a> Model<'a> {
         (q8, q8_k)
     }
 
+    /// `(has_q8_0_activated_weights, has_k_quant_weights)` over dense layer
+    /// projections (`self.layers`).
+    pub(crate) fn layer_activation_flags(&self) -> (bool, bool) {
+        let mut q8 = false;
+        let mut q8_k = false;
+        for l in &self.layers {
+            for w in [
+                &l.attn_q,
+                &l.attn_k,
+                &l.attn_v,
+                &l.attn_output,
+                &l.ffn_gate,
+                &l.ffn_up,
+                &l.ffn_down,
+            ] {
+                q8 |= w.ty().is_q8_activated();
+                q8_k |= w.ty().is_q8_k_activated();
+            }
+        }
+        (q8, q8_k)
+    }
+
+    /// True when the Llama output projection (`output.weight` or tied
+    /// `token_embd.weight`) requires `Q8_K` activations.
+    pub(crate) fn head_has_k_quant(&self) -> bool {
+        match &self.arch {
+            Arch::Llama(w) => w.output.ty().is_q8_k_activated(),
+            _ => self.has_k_quant(),
+        }
+    }
+
     fn check_activation_mix(&self) -> Result<(), InferenceError> {
         if self.is_lfm3() {
             // Each input is quantized to what its own matrices need.
+            return Ok(());
+        }
+        if matches!(self.arch, Arch::Llama(_)) {
+            // Llama executes layer projections and the output head with separate
+            // graph templates (`layer_has_k` vs `head_has_k`) and allocates both
+            // `scratch.q8` and `scratch.q8_k`, so Q4_0/Q4_1 trunk layers with a
+            // Q6_K tied embedding/output head (e.g. imatrix Q4_0 GGUFs) are valid
+            // as long as the layer stack itself does not mix Q8_0 and Q8_K.
+            let (layer_q8, layer_q8_k) = self.layer_activation_flags();
+            if layer_q8 && layer_q8_k {
+                return Err(InferenceError::Model(GgufError::InvalidConfig(
+                    "mixed Q8_0 and Q8_K quantized weights are not supported",
+                )));
+            }
             return Ok(());
         }
         let (q8, q8_k) = self.activation_flags();
@@ -5232,7 +5277,8 @@ fn llama_templates<P: GraphProducer>(
     cfg: &LlamaConfig,
     granite: Option<&GraniteMoeConfig>,
     kv_type: KvType,
-    has_k: bool,
+    layer_has_k: bool,
+    head_has_k: bool,
 ) -> Result<LlamaTemplates<P::Graph>, InferenceError> {
     let kv_dtype = match kv_type {
         KvType::F32 => KvDType::F32,
@@ -5242,9 +5288,9 @@ fn llama_templates<P: GraphProducer>(
     match granite {
         None => Ok(LlamaTemplates {
             embed: build_embedding_graph::<P>(cfg)?,
-            decode_layer: build_layer_graph::<P>(cfg, true, kv_dtype, has_k)?,
-            prefill_layer: build_layer_graph::<P>(cfg, false, kv_dtype, has_k)?,
-            head: build_head_graph::<P>(cfg, has_k)?,
+            decode_layer: build_layer_graph::<P>(cfg, true, kv_dtype, layer_has_k)?,
+            prefill_layer: build_layer_graph::<P>(cfg, false, kv_dtype, layer_has_k)?,
+            head: build_head_graph::<P>(cfg, head_has_k)?,
         }),
         Some(granite) => Ok(LlamaTemplates {
             embed: build_granite_embedding_graph::<P>(cfg, granite.embedding_scale)?,
@@ -5321,8 +5367,19 @@ impl LlamaGraphs {
         })
     }
 
-    fn new(cfg: &LlamaConfig, kv_type: KvType, has_k: bool) -> Result<Self, InferenceError> {
-        Self::from_templates(llama_templates::<RealGraph>(cfg, None, kv_type, has_k)?)
+    fn new(
+        cfg: &LlamaConfig,
+        kv_type: KvType,
+        layer_has_k: bool,
+        head_has_k: bool,
+    ) -> Result<Self, InferenceError> {
+        Self::from_templates(llama_templates::<RealGraph>(
+            cfg,
+            None,
+            kv_type,
+            layer_has_k,
+            head_has_k,
+        )?)
     }
 
     fn new_granite_moe(
@@ -5334,6 +5391,7 @@ impl LlamaGraphs {
             cfg,
             Some(granite),
             kv_type,
+            false,
             false,
         )?)
     }
@@ -8581,8 +8639,15 @@ impl<'m, 'a> Session<'m, 'a> {
             ),
             Arch::Llama(_) => {
                 let has_k = model.has_k_quant();
-                let templates =
-                    llama_templates::<ShapeGraph>(&model.config, None, opts.kv_type, has_k)?;
+                let layer_has_k = model.layer_activation_flags().1;
+                let head_has_k = model.head_has_k_quant();
+                let templates = llama_templates::<ShapeGraph>(
+                    &model.config,
+                    None,
+                    opts.kv_type,
+                    layer_has_k,
+                    head_has_k,
+                )?;
                 let sizing = LlamaTemplateSizing::from_shapes(&templates);
                 Ok(
                     LlamaLayout::compute(&model.config, opts, 0, &sizing, prefill_batch, has_k)?
@@ -8594,6 +8659,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     &model.config,
                     Some(&g.cfg),
                     opts.kv_type,
+                    false,
                     false,
                 )?;
                 let sizing = LlamaTemplateSizing::from_shapes(&templates);
@@ -8691,9 +8757,11 @@ impl<'m, 'a> Session<'m, 'a> {
         };
         let cfg = model.config;
         let has_k = model.has_k_quant();
+        let layer_has_k = model.layer_activation_flags().1;
+        let head_has_k = model.head_has_k_quant();
         let graphs_built = match granite {
             Some(g) => LlamaGraphs::new_granite_moe(&cfg, g, opts.kv_type)?,
-            None => LlamaGraphs::new(&cfg, opts.kv_type, has_k)?,
+            None => LlamaGraphs::new(&cfg, opts.kv_type, layer_has_k, head_has_k)?,
         };
         let graph_sizing = LlamaTemplateSizing::from_graphs(&graphs_built);
         let layout = LlamaLayout::compute(

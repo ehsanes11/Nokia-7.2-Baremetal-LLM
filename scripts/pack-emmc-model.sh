@@ -52,7 +52,10 @@ header[64:64 + len(model_name)] = model_name
 header_crc32 = zlib.crc32(header) & 0xffffffff
 struct.pack_into("<I", header, 28, header_crc32)
 
-pad_len = (512 - (payload_len % 512)) % 512
+# Pad total file size (512-byte header + payload) to a 4096-byte multiple so
+# fastboot sparse flashing works cleanly for >512 MiB models while remaining
+# 512-byte sector-aligned for the bare-metal SDHCI loader.
+pad_len = (4096 - ((512 + payload_len) % 4096)) % 4096
 with open(in_path, "rb") as fin, open(out_path, "wb") as fout:
     fout.write(header)
     while True:
@@ -65,7 +68,7 @@ with open(in_path, "rb") as fin, open(out_path, "wb") as fout:
 
 # Streaming read-back verification
 out_size = os.path.getsize(out_path)
-assert out_size == 512 + payload_len + pad_len and out_size % 512 == 0
+assert out_size == 512 + payload_len + pad_len and out_size % 4096 == 0
 h_out = hashlib.sha256()
 crc_rb = 0
 with open(out_path, "rb") as f:
