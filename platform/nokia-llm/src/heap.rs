@@ -15,8 +15,8 @@ pub const UPPER_BANK_BASE: u64 = 0x1_0000_0000;
 pub const LARGE_MODEL_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 /// Default heap size for small models (`<= 32 MiB`, e.g. `stories15M-q4_0`).
 pub const SMALL_MODEL_HEAP_BYTES: u64 = 64 * 1024 * 1024;
-/// Scaled heap size for larger models (`> 32 MiB`, e.g. `SmolLM2-135M-Instruct-Q4_0`).
-pub const LARGE_MODEL_HEAP_BYTES: u64 = 128 * 1024 * 1024;
+/// Scaled heap size for larger models (`> 32 MiB`, e.g. `SmolLM2-135M`/`360M`/`1.7B`).
+pub const LARGE_MODEL_HEAP_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Choose a bounded Bank 1 heap capacity based on the detected initrd GGUF size.
 pub const fn recommended_heap_bytes(initrd_size: Option<u64>) -> u64 {

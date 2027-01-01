@@ -204,7 +204,7 @@ const GENERATE_TOKENS_ACTIVE: usize = 32; // fast 4-way benchmark on 135M+ model
 )))]
 const GENERATE_TOKENS_ACTIVE: usize = 64;
 #[cfg(any(feature = "emmc-model-loader", feature = "ai-chat"))]
-const EMMC_MODEL_BANK1_BASE: u64 = 0x1_1000_0000;
+const EMMC_MODEL_BANK1_BASE: u64 = 0x1_1800_0000;
 #[cfg(not(any(
     feature = "emmc-gpt-probe",
     feature = "emmc-model-loader",
@@ -875,10 +875,12 @@ fn load_model_from_emmc_bank1<'a>(
     // mapped Normal WB-WA upper Bank 1, disjoint from heap and stacks.
     let dst = unsafe { core::slice::from_raw_parts_mut(model_base as *mut u8, padded_len) };
     let t0 = read_cntvct_el0();
-    // Stream via 64-bit ADMA2 CMD18+CMD12; use 32 MiB progress steps for >128 MiB models
-    // so the entire boot header, eMMC load, 4-way benchmark, and generated text fit on one screen.
+    // Stream via 64-bit ADMA2 CMD18+CMD12; scale progress step size cleanly
+    // so even >1 GiB models keep the boot screen readable.
     let total_sec_usize = total_sectors as usize;
-    let step_sectors = if total_sec_usize > 262_144 {
+    let step_sectors = if total_sec_usize > 1_048_576 {
+        262_144usize
+    } else if total_sec_usize > 262_144 {
         65_536usize
     } else {
         32_768usize
@@ -1196,6 +1198,7 @@ fn run_ai_chat_loop(
 ) -> ! {
     let mut status_left = StackStr::<48>::new();
     let short_name = match (model.config.n_layers, model.config.dim) {
+        (24, 2048) => "SmolLM2-1.7B",
         (32, 960) => "SmolLM2-360M",
         (30, 576) => "SmolLM2-135M",
         (6, 288) => "Stories-15M",
@@ -1226,10 +1229,15 @@ fn run_ai_chat_loop(
     let eot = tokenizer.token_id("<|endoftext|>");
     let eos = tokenizer.eos;
 
+    let kv_type = if model.config.dim >= 1536 {
+        KvType::F16
+    } else {
+        KvType::F32
+    };
     let session_opts = SessionOptions {
         context_len: AI_CHAT_CONTEXT_LEN,
-        max_bytes: heap_bytes / 2,
-        kv_type: KvType::F32,
+        max_bytes: (heap_bytes * 3) / 4,
+        kv_type,
     };
     let all_mask = SMP_POOL.online_mask();
     let pool = SMP_POOL.view(all_mask);
@@ -1994,10 +2002,15 @@ pub extern "C" fn rust_main(
                 prompt_tokens.push(t2);
             }
 
+            let kv_type = if model.config.dim >= 1536 {
+                KvType::F16
+            } else {
+                KvType::F32
+            };
             let session_opts = SessionOptions {
                 context_len: 128,
-                max_bytes: heap_bytes / 2,
-                kv_type: KvType::F32,
+                max_bytes: (heap_bytes * 3) / 4,
+                kv_type,
             };
             let gen_count = if is_real_model {
                 GENERATE_TOKENS_ACTIVE

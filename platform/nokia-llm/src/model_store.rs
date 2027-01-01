@@ -8,8 +8,9 @@ use crate::gpt::{crc32, crc32_update, SECTOR_BYTES};
 
 pub const MODEL_STORE_MAGIC: [u8; 8] = *b"BMLLMGGF";
 pub const MODEL_STORE_VERSION: u32 = 1;
-/// Hard safety cap on eMMC model payload size (512 MiB; fits comfortably in Bank 1).
-pub const MAX_MODEL_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// Hard safety cap on eMMC model payload size (2,560 MiB; fits inside verified
+/// 3,072 MiB `system_a` and upper Bank 1 above `0x1_1800_0000`).
+pub const MAX_MODEL_PAYLOAD_BYTES: u64 = 2560 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModelStoreHeader {
